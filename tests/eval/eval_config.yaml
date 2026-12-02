@@ -1,0 +1,13 @@
+metrics_to_run:
+  - custom_response_quality
+  - custom_safety_and_grounding
+
+thresholds:
+  custom_response_quality: 4.0
+  custom_safety_and_grounding: 4.5
+
+custom_metrics:
+  - name: custom_response_quality
+    custom_function_file: response_quality.py
+  - name: custom_safety_and_grounding
+    custom_function_file: safety_and_grounding.py

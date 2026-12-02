@@ -1,0 +1,20 @@
+{
+  "name": "rental-support-whatsapp-bridge",
+  "version": "1.0.0",
+  "description": "Ultra-low-memory Baileys Multi-Device WhatsApp bridge for Rental Support ADK Agent",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node --max-old-space-size=128 src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "google-auth-library": "^9.15.1",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
