@@ -30,6 +30,11 @@ from app.app_utils.reasoning_engine_adapter import (
 from app.whatsapp_inbound import whatsapp_router
 
 load_dotenv()
+if not os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID") and os.getenv(
+    "ENABLE_VERTEX_MTLS", ""
+).strip().lower() not in ("true", "1"):
+    os.environ["GOOGLE_API_USE_CLIENT_CERTIFICATE"] = "false"
+    os.environ["GOOGLE_API_USE_MTLS_ENDPOINT"] = "never"
 allow_origins = (
     os.getenv("ALLOW_ORIGINS", "").split(",") if os.getenv("ALLOW_ORIGINS") else None
 )

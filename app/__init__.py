@@ -12,6 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+
+# Avoid google-auth AsyncAuthorizedSession mTLS rewrite (`aiplatform.mtls.googleapis.com`),
+# which creates an `aiohttp.ClientSession` without `trust_env=True` and fails on proxy/corp Macs
+# even when shell profiles export `GOOGLE_API_USE_CLIENT_CERTIFICATE=true`.
+if not os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID") and os.getenv(
+    "ENABLE_VERTEX_MTLS", ""
+).strip().lower() not in ("true", "1"):
+    os.environ["GOOGLE_API_USE_CLIENT_CERTIFICATE"] = "false"
+    os.environ["GOOGLE_API_USE_MTLS_ENDPOINT"] = "never"
+
 from .agent import app
 
 __all__ = ["app"]

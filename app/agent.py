@@ -16,8 +16,19 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
+
+# Work around google-genai 2.34 + aiohttp AsyncAuthorizedSession mTLS transport bug:
+# interactive workstation shells often export GOOGLE_API_USE_CLIENT_CERTIFICATE=true,
+# causing google-genai to route to `aiplatform.mtls.googleapis.com` while passing
+# `ssl=True` per-request (which strips the connector's client cert and omits trust_env).
+if not os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID") and os.getenv(
+    "GOOGLE_FORCE_MTLS", ""
+).lower() not in ("true", "1"):
+    os.environ["GOOGLE_API_USE_CLIENT_CERTIFICATE"] = "false"
+    os.environ["GOOGLE_API_USE_MTLS_ENDPOINT"] = "never"
 
 from google.adk.agents import Agent
 from google.adk.agents.callback_context import CallbackContext
