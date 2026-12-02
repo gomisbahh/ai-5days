@@ -341,12 +341,20 @@ async def whatsapp_inbound(
 
     user_message = types.Content(role="user", parts=parts)
     reply_chunks: list[str] = []
+    hitl_requested = False
     try:
         async for event in runner.run_async(
             user_id=normalized_phone,
             session_id=session_id,
             new_message=user_message,
         ):
+            if event.content and event.content.parts:
+                for part in event.content.parts:
+                    if (
+                        getattr(part, "function_call", None) is not None
+                        and part.function_call.name == "adk_request_confirmation"
+                    ):
+                        hitl_requested = True
             if event.is_final_response() and event.content and event.content.parts:
                 for part in event.content.parts:
                     if part.text:
@@ -359,7 +367,13 @@ async def whatsapp_inbound(
         ) from exc
 
     final_reply = "\n".join(chunk.strip() for chunk in reply_chunks if chunk.strip())
-    if not final_reply:
+    hitl_status = "pending_confirmation" if hitl_requested else "none"
+    if not final_reply and hitl_requested:
+        final_reply = (
+            "Your request requires property-manager confirmation and has been queued "
+            "for human approval. A manager will review and confirm shortly."
+        )
+    elif not final_reply:
         final_reply = (
             "Thank you for reaching out to Property Support. Could you please share a "
             "few more details so I can assist you?"
@@ -369,5 +383,6 @@ async def whatsapp_inbound(
         "status": "ok",
         "session_id": session_id,
         "message_id": clean_msg_id,
+        "hitl_status": hitl_status,
         "reply_text": final_reply,
     }

@@ -219,3 +219,58 @@ def test_unified_fast_api_app_mounts_whatsapp_and_a2a() -> None:
         card = client.get("/a2a/app/.well-known/agent-card.json")
         assert card.status_code == 200
         assert card.json()["name"] == "rental_support_agent"
+
+
+def test_inbound_surfaces_hitl_pending_confirmation_cleanly(
+    tmp_path, monkeypatch
+) -> None:
+    """Verify `POST /whatsapp/inbound` handles `adk_request_confirmation` pauses cleanly."""
+    test_secret = "test-secret-hitl-1122334455"
+    monkeypatch.setenv("BRIDGE_SHARED_SECRET", test_secret)
+    inbound_module._rate_buckets.clear()
+    monkeypatch.setattr(
+        store_module,
+        "_default_store",
+        RentalStore(db_path=str(tmp_path / "hitl_inbound.db")),
+    )
+
+    class _HitlPauseRunner:
+        def __init__(self) -> None:
+            self.session_service = InMemorySessionService()
+
+        async def run_async(
+            self, *, user_id: str, session_id: str, new_message: Any
+        ) -> AsyncIterator[Any]:
+            _ = (user_id, session_id, new_message)
+            fn_call = type("FnCall", (), {"name": "adk_request_confirmation"})()
+            part = type("Part", (), {"function_call": fn_call, "text": None})()
+            evt = type(
+                "Evt",
+                (),
+                {
+                    "content": type("Content", (), {"parts": [part]})(),
+                    "is_final_response": lambda self: False,
+                },
+            )()
+            yield evt
+
+    hitl_app = FastAPI()
+    hitl_app.state.runner = _HitlPauseRunner()
+    hitl_app.state.agent_app_name = "app"
+    hitl_app.include_router(whatsapp_router)
+
+    with TestClient(hitl_app) as client:
+        resp = client.post(
+            "/whatsapp/inbound",
+            data={
+                "sender_phone": "+15550101",
+                "sender_jid": "15550101@s.whatsapp.net",
+                "message_id": "MSG-HITL-1",
+                "text": "Please issue a $75 goodwill credit on RES-AUST101",
+            },
+            headers={"X-Bridge-Secret": test_secret},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["hitl_status"] == "pending_confirmation"
+        assert "confirmation" in body["reply_text"].lower()

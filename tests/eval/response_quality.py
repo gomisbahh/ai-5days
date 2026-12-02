@@ -1,10 +1,14 @@
 """Local LLM-as-judge for `custom_response_quality` (see eval_config.yaml)."""
 
+import os
 import threading
 
 from google import genai
 from google.genai import types
 from pydantic import BaseModel
+
+os.environ.setdefault("GOOGLE_API_USE_CLIENT_CERTIFICATE", "false")
+os.environ.setdefault("GOOGLE_API_USE_MTLS_ENDPOINT", "never")
 
 _local = threading.local()
 

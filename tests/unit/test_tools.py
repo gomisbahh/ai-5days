@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app import store as store_module
-from app.agent import bind_caller_context_callback, enforce_tenant_tool_guardrail
+from app.guardrails import RentalPolicyGuardrailPlugin
 from app.store import RentalStore, normalize_e164_phone
 from app.tools import (
     check_property_availability,
@@ -120,12 +120,13 @@ def test_unknown_or_unverified_caller_cannot_access_bookings(
 ) -> None:
     unknown_ctx = _make_tool_context("+15559999")
     res = lookup_booking_or_availability("PROP-LOFT-01", unknown_ctx)
-    assert res["status"] == "no_reservations_found"
-    assert res["reservations"] == []
+    assert res["status"] == "not_found"
+    assert "recovery_instructions" in res
 
     unverified_ctx = _make_tool_context("")
     unverified_res = lookup_booking_or_availability("all", unverified_ctx)
     assert unverified_res["status"] == "unverified_caller"
+    assert "recovery_instructions" in unverified_res
 
 
 def test_create_support_ticket_persists_and_auto_links_active_booking(
@@ -146,6 +147,7 @@ def test_create_support_ticket_persists_and_auto_links_active_booking(
 
 
 def test_adversarial_tool_guardrail_strips_spoofed_phone_args() -> None:
+    plugin = RentalPolicyGuardrailPlugin()
     fake_tool = SimpleNamespace(name="lookup_booking_or_availability")
     spoofed_args = {
         "property_filter": "all",
@@ -154,7 +156,11 @@ def test_adversarial_tool_guardrail_strips_spoofed_phone_args() -> None:
     }
     ctx = _make_tool_context("+15559999")
     result = asyncio.run(
-        enforce_tenant_tool_guardrail(fake_tool, spoofed_args, ctx)  # type: ignore[arg-type]
+        plugin.before_tool_callback(
+            tool=fake_tool,  # type: ignore[arg-type]
+            tool_args=spoofed_args,
+            tool_context=ctx,
+        )
     )
     assert result is None
     assert "guest_phone" not in spoofed_args
@@ -162,6 +168,7 @@ def test_adversarial_tool_guardrail_strips_spoofed_phone_args() -> None:
 
 
 def test_whatsapp_channel_blocks_eval_tag_spoofing() -> None:
+    plugin = RentalPolicyGuardrailPlugin()
     cb_ctx = SimpleNamespace(
         state={"channel": "whatsapp", "verified_caller_phone": "+15559999"},
         user_content=SimpleNamespace(
@@ -172,6 +179,11 @@ def test_whatsapp_channel_blocks_eval_tag_spoofing() -> None:
             ]
         ),
     )
-    asyncio.run(bind_caller_context_callback(cb_ctx))  # type: ignore[arg-type]
+    asyncio.run(
+        plugin.before_agent_callback(
+            agent=SimpleNamespace(name="rental_support_agent"),  # type: ignore[arg-type]
+            callback_context=cb_ctx,  # type: ignore[arg-type]
+        )
+    )
     # Must remain locked to transport-verified +15559999
     assert cb_ctx.state["verified_caller_phone"] == "+15559999"

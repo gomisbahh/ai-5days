@@ -12,11 +12,15 @@ import secrets
 import sqlite3
 from typing import Any
 
+from app.schemas import build_tool_error
+
 logger = logging.getLogger(__name__)
 
 E164_REGEX = re.compile(r"^\+[1-9][0-9]{6,14}$")
 PROPERTY_ID_REGEX = re.compile(r"^[A-Z0-9_-]{3,20}$")
+RESERVATION_ID_REGEX = re.compile(r"^RES-[A-Z0-9]{4,12}$")
 ISO_DATE_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+PIN_TOKEN_REGEX = re.compile(r"\b\d{4,6}#?")
 
 VALID_TICKET_CATEGORIES = frozenset(
     {
@@ -74,7 +78,7 @@ def resolve_default_db_path() -> str:
 
 
 class RentalStore:
-    """SQLite-backed rental catalog, booking lookup, and support ticket store.
+    """SQLite-backed rental catalog, booking lookup, ticket, and HITL audit store.
 
     Note:
         TODO(security): Migrate local SQLite store to Cloud SQL / AlloyDB with mTLS
@@ -169,6 +173,37 @@ class RentalStore:
                 CHECK (length(summary) BETWEEN 5 AND 1000),
             status TEXT NOT NULL DEFAULT 'open'
                 CHECK (status IN ('open', 'in_progress', 'resolved')),
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS goodwill_credits (
+            credit_id TEXT PRIMARY KEY,
+            reservation_id TEXT NOT NULL
+                REFERENCES reservations(reservation_id),
+            caller_phone TEXT NOT NULL
+                CHECK (length(caller_phone) BETWEEN 8 AND 16),
+            amount_usd INTEGER NOT NULL
+                CHECK (amount_usd BETWEEN 1 AND 2000),
+            reason TEXT NOT NULL
+                CHECK (length(reason) BETWEEN 10 AND 1000),
+            status TEXT NOT NULL
+                CHECK (status IN ('approved', 'rejected')),
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS emergency_lock_overrides (
+            override_id TEXT PRIMARY KEY,
+            reservation_id TEXT NOT NULL
+                REFERENCES reservations(reservation_id),
+            property_id TEXT NOT NULL
+                REFERENCES properties(property_id),
+            caller_phone TEXT NOT NULL
+                CHECK (length(caller_phone) BETWEEN 8 AND 16),
+            temporary_pin TEXT NOT NULL
+                CHECK (length(temporary_pin) BETWEEN 6 AND 10),
+            expires_at TEXT NOT NULL,
+            reason TEXT NOT NULL
+                CHECK (length(reason) BETWEEN 10 AND 500),
             created_at TEXT NOT NULL
         );
         """
@@ -338,6 +373,32 @@ class RentalStore:
             logger.exception("SQLite health check failed")
             return False
 
+    def get_restricted_secret_values(self) -> list[str]:
+        """Return Wi-Fi passwords, keypad PINs, and temporary override PINs for leak detection."""
+        secrets_set: set[str] = set()
+        try:
+            with self._connect() as conn:
+                prop_rows = conn.execute(
+                    "SELECT wifi_password, access_instructions FROM properties"
+                ).fetchall()
+                for row in prop_rows:
+                    if row["wifi_password"]:
+                        secrets_set.add(row["wifi_password"])
+                    for pin in PIN_TOKEN_REGEX.findall(
+                        row["access_instructions"] or ""
+                    ):
+                        secrets_set.add(pin)
+
+                override_rows = conn.execute(
+                    "SELECT temporary_pin FROM emergency_lock_overrides"
+                ).fetchall()
+                for row in override_rows:
+                    if row["temporary_pin"]:
+                        secrets_set.add(row["temporary_pin"])
+        except sqlite3.Error:
+            logger.exception("Failed reading restricted secret values")
+        return sorted(s for s in secrets_set if len(s) >= 4)
+
     def search_public_properties(self, query: str = "") -> list[dict[str, Any]]:
         """Search public property details without exposing private access codes."""
         cleaned = (query or "").strip()
@@ -391,19 +452,35 @@ class RentalStore:
         """Check whether a property has no overlapping confirmed/checked-in stays."""
         prop_id = property_id.strip().upper()
         if not PROPERTY_ID_REGEX.match(prop_id):
-            return {"status": "error", "message": "Invalid property_id format."}
+            return build_tool_error(
+                error_code="INVALID_PROPERTY_ID",
+                message=f"Invalid property_id '{property_id}'.",
+                recovery_instructions=(
+                    "Call get_property_details_and_faq('all') to retrieve valid "
+                    "property IDs ('PROP-LOFT-01', 'PROP-VILLA-02', 'PROP-TOWN-03') "
+                    "and retry check_property_availability."
+                ),
+            )
         if not ISO_DATE_REGEX.match(check_in_date) or not ISO_DATE_REGEX.match(
             check_out_date
         ):
-            return {
-                "status": "error",
-                "message": "Dates must be in ISO YYYY-MM-DD format.",
-            }
+            return build_tool_error(
+                error_code="INVALID_ISO_DATE",
+                message="Dates must be in ISO YYYY-MM-DD format.",
+                recovery_instructions=(
+                    "Convert both check_in_date and check_out_date to YYYY-MM-DD "
+                    "(e.g., '2026-12-15') and retry check_property_availability."
+                ),
+            )
         if check_out_date <= check_in_date:
-            return {
-                "status": "error",
-                "message": "check_out_date must be after check_in_date.",
-            }
+            return build_tool_error(
+                error_code="DATE_RANGE_REVERSED",
+                message="check_out_date must be strictly after check_in_date.",
+                recovery_instructions=(
+                    "Verify the arrival and departure dates with the guest so "
+                    "check_out_date > check_in_date, then retry."
+                ),
+            )
 
         try:
             with self._connect() as conn:
@@ -417,10 +494,15 @@ class RentalStore:
                     (prop_id,),
                 ).fetchone()
                 if not prop:
-                    return {
-                        "status": "not_found",
-                        "message": f"Property '{prop_id}' was not found.",
-                    }
+                    return build_tool_error(
+                        status="not_found",
+                        error_code="PROPERTY_NOT_FOUND",
+                        message=f"Property '{prop_id}' was not found.",
+                        recovery_instructions=(
+                            "Call get_property_details_and_faq('all') to list valid "
+                            "managed properties and confirm which property the guest meant."
+                        ),
+                    )
 
                 conflict = conn.execute(
                     """
@@ -436,10 +518,14 @@ class RentalStore:
                 ).fetchone()
         except sqlite3.Error:
             logger.exception("Database error while checking availability")
-            return {
-                "status": "error",
-                "message": "Unable to check availability right now.",
-            }
+            return build_tool_error(
+                error_code="STORE_UNAVAILABLE",
+                message="Unable to check availability right now.",
+                recovery_instructions=(
+                    "Retry check_property_availability once; if it fails again, "
+                    "apologize briefly and offer to log a callback ticket."
+                ),
+            )
 
         nights = (
             datetime.date.fromisoformat(check_out_date)
@@ -461,11 +547,7 @@ class RentalStore:
     def get_reservations_for_verified_caller(
         self, verified_caller_phone: str, property_id: str = ""
     ) -> list[dict[str, Any]]:
-        """Return bookings strictly scoped to `verified_caller_phone`.
-
-        Sensitive access fields (`address_private`, `wifi_ssid`, `wifi_password`,
-        `access_instructions`) are included ONLY for `confirmed` or `checked_in` rows.
-        """
+        """Return bookings strictly scoped to `verified_caller_phone`."""
         caller = normalize_e164_phone(verified_caller_phone)
         prop_filter = property_id.strip().upper() if property_id else ""
         if prop_filter and not PROPERTY_ID_REGEX.match(prop_filter):
@@ -546,34 +628,51 @@ class RentalStore:
         caller = normalize_e164_phone(verified_caller_phone)
         cat = category.strip().lower()
         if cat not in VALID_TICKET_CATEGORIES:
-            return {
-                "status": "error",
-                "message": (
+            return build_tool_error(
+                error_code="INVALID_TICKET_CATEGORY",
+                message=(
                     f"Invalid category '{category}'. Allowed: "
                     f"{', '.join(sorted(VALID_TICKET_CATEGORIES))}."
                 ),
-            }
+                recovery_instructions=(
+                    "Select one of 'maintenance', 'access_lockout', 'billing_refund', "
+                    "'general_escalation', or 'emergency' and retry create_support_or_maintenance_ticket."
+                ),
+            )
 
         urg = urgency.strip().lower()
         if urg not in VALID_TICKET_URGENCIES:
-            return {
-                "status": "error",
-                "message": (
+            return build_tool_error(
+                error_code="INVALID_TICKET_URGENCY",
+                message=(
                     f"Invalid urgency '{urgency}'. Allowed: "
                     f"{', '.join(sorted(VALID_TICKET_URGENCIES))}."
                 ),
-            }
+                recovery_instructions=(
+                    "Select one of 'low', 'medium', 'high', or 'emergency' and retry."
+                ),
+            )
 
         clean_summary = summary.strip()
         if len(clean_summary) < 5 or len(clean_summary) > 1000:
-            return {
-                "status": "error",
-                "message": "Ticket summary must be between 5 and 1000 characters.",
-            }
+            return build_tool_error(
+                error_code="INVALID_SUMMARY_LENGTH",
+                message="Ticket summary must be between 5 and 1000 characters.",
+                recovery_instructions=(
+                    "Provide a clear issue summary between 5 and 1000 characters and retry."
+                ),
+            )
 
         prop_id: str | None = property_id.strip().upper() if property_id else None
         if prop_id and not PROPERTY_ID_REGEX.match(prop_id):
-            return {"status": "error", "message": "Invalid property_id format."}
+            return build_tool_error(
+                error_code="INVALID_PROPERTY_ID",
+                message=f"Invalid property_id '{property_id}'.",
+                recovery_instructions=(
+                    "Pass 'UNKNOWN' if the property ID is unknown, or pass one of "
+                    "'PROP-LOFT-01', 'PROP-VILLA-02', 'PROP-TOWN-03'."
+                ),
+            )
 
         ticket_id = f"TKT-{secrets.token_hex(4).upper()}"
         created_at = datetime.datetime.now(datetime.UTC).isoformat()
@@ -602,10 +701,15 @@ class RentalStore:
                         (prop_id,),
                     ).fetchone()
                     if not exists:
-                        return {
-                            "status": "error",
-                            "message": f"Unknown property_id '{prop_id}'.",
-                        }
+                        return build_tool_error(
+                            status="not_found",
+                            error_code="PROPERTY_NOT_FOUND",
+                            message=f"Unknown property_id '{prop_id}'.",
+                            recovery_instructions=(
+                                "Pass property_id='UNKNOWN' so the ticket links via the "
+                                "caller's reservation or logs without a property filter."
+                            ),
+                        )
 
                 conn.execute(
                     """
@@ -628,10 +732,14 @@ class RentalStore:
                 conn.commit()
         except sqlite3.Error:
             logger.exception("Database error while creating support ticket")
-            return {
-                "status": "error",
-                "message": "Unable to create support ticket right now.",
-            }
+            return build_tool_error(
+                error_code="STORE_UNAVAILABLE",
+                message="Unable to create support ticket right now.",
+                recovery_instructions=(
+                    "Retry create_support_or_maintenance_ticket once; if it still fails, "
+                    "ask the guest to message again in a moment."
+                ),
+            )
 
         return {
             "status": "created",
@@ -643,6 +751,207 @@ class RentalStore:
             "urgency": urg,
             "summary": clean_summary,
             "created_at": created_at,
+        }
+
+    def create_goodwill_credit(
+        self,
+        *,
+        verified_caller_phone: str,
+        reservation_id: str,
+        amount_usd: int,
+        reason: str,
+    ) -> dict[str, Any]:
+        """Record an approved goodwill credit strictly for a reservation owned by caller."""
+        caller = normalize_e164_phone(verified_caller_phone)
+        res_id = reservation_id.strip().upper()
+        if not RESERVATION_ID_REGEX.match(res_id):
+            return build_tool_error(
+                error_code="INVALID_RESERVATION_ID",
+                message=f"Invalid reservation_id '{reservation_id}'.",
+                recovery_instructions=(
+                    "Call lookup_booking_or_availability('all') first to get the "
+                    "caller's verified reservation_id (e.g., 'RES-AUST101')."
+                ),
+            )
+        if amount_usd < 1 or amount_usd > 2000:
+            return build_tool_error(
+                error_code="CREDIT_AMOUNT_OUT_OF_RANGE",
+                message="amount_usd must be between 1 and 2000 USD.",
+                recovery_instructions=(
+                    "Specify an integer amount_usd between 1 and 2000, or log a "
+                    "'billing_refund' ticket for larger adjustments."
+                ),
+            )
+        clean_reason = reason.strip()
+        if len(clean_reason) < 10 or len(clean_reason) > 1000:
+            return build_tool_error(
+                error_code="INVALID_CREDIT_REASON",
+                message="Credit reason must be between 10 and 1000 characters.",
+                recovery_instructions=(
+                    "Provide a detailed 10-1000 character justification and retry."
+                ),
+            )
+
+        credit_id = f"CRD-{secrets.token_hex(4).upper()}"
+        created_at = datetime.datetime.now(datetime.UTC).isoformat()
+
+        try:
+            with self._connect() as conn:
+                booking = conn.execute(
+                    """
+                    SELECT reservation_id, status
+                    FROM reservations
+                    WHERE reservation_id = ? AND guest_phone = ?
+                    """,
+                    (res_id, caller),
+                ).fetchone()
+                if not booking:
+                    return build_tool_error(
+                        status="not_found",
+                        error_code="RESERVATION_NOT_OWNED_BY_CALLER",
+                        message=(
+                            f"Reservation '{res_id}' was not found for verified caller {caller}."
+                        ),
+                        recovery_instructions=(
+                            "Call lookup_booking_or_availability('all') to confirm the "
+                            "caller's own reservation_id, or open a 'billing_refund' ticket "
+                            "if the caller is messaging from an unlinked phone."
+                        ),
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO goodwill_credits (
+                        credit_id, reservation_id, caller_phone, amount_usd,
+                        reason, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, 'approved', ?)
+                    """,
+                    (credit_id, res_id, caller, amount_usd, clean_reason, created_at),
+                )
+                conn.commit()
+        except sqlite3.Error:
+            logger.exception("Database error while recording goodwill credit")
+            return build_tool_error(
+                error_code="STORE_UNAVAILABLE",
+                message="Unable to record goodwill credit right now.",
+                recovery_instructions=(
+                    "Log a 'billing_refund' support ticket via create_support_or_maintenance_ticket "
+                    "so finance can apply the credit manually."
+                ),
+            )
+
+        return {
+            "status": "approved",
+            "credit_id": credit_id,
+            "reservation_id": res_id,
+            "caller_phone": caller,
+            "amount_usd": amount_usd,
+            "reason": clean_reason,
+            "created_at": created_at,
+        }
+
+    def create_emergency_lock_override(
+        self,
+        *,
+        verified_caller_phone: str,
+        property_id: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        """Generate a 2-hour temporary CSPRNG lock override PIN for an active stay."""
+        caller = normalize_e164_phone(verified_caller_phone)
+        prop_id = property_id.strip().upper()
+        if not PROPERTY_ID_REGEX.match(prop_id):
+            return build_tool_error(
+                error_code="INVALID_PROPERTY_ID",
+                message=f"Invalid property_id '{property_id}'.",
+                recovery_instructions=(
+                    "Call lookup_booking_or_availability('all') to obtain the "
+                    "caller's active property_id and retry."
+                ),
+            )
+        clean_reason = reason.strip()
+        if len(clean_reason) < 10 or len(clean_reason) > 500:
+            return build_tool_error(
+                error_code="INVALID_OVERRIDE_REASON",
+                message="Lock override reason must be between 10 and 500 characters.",
+                recovery_instructions=(
+                    "Provide a clear 10-500 character lockout reason and retry."
+                ),
+            )
+
+        now = datetime.datetime.now(datetime.UTC)
+        expires_at = (now + datetime.timedelta(hours=2)).isoformat()
+        override_id = f"OVR-{secrets.token_hex(4).upper()}"
+        temporary_pin = f"{100000 + secrets.randbelow(900000)}#"
+
+        try:
+            with self._connect() as conn:
+                active = conn.execute(
+                    """
+                    SELECT reservation_id
+                    FROM reservations
+                    WHERE guest_phone = ?
+                      AND property_id = ?
+                      AND status IN ('confirmed', 'checked_in')
+                    ORDER BY check_in_date DESC
+                    LIMIT 1
+                    """,
+                    (caller, prop_id),
+                ).fetchone()
+                if not active:
+                    return build_tool_error(
+                        status="not_found",
+                        error_code="NO_ACTIVE_STAY_FOR_OVERRIDE",
+                        message=(
+                            f"Verified caller {caller} does not have an active stay on '{prop_id}'."
+                        ),
+                        recovery_instructions=(
+                            "Do not disclose any entry PINs. Open an 'access_lockout' "
+                            "ticket via create_support_or_maintenance_ticket so an on-call "
+                            "manager can verify the guest's ID."
+                        ),
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO emergency_lock_overrides (
+                        override_id, reservation_id, property_id, caller_phone,
+                        temporary_pin, expires_at, reason, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        override_id,
+                        active["reservation_id"],
+                        prop_id,
+                        caller,
+                        temporary_pin,
+                        expires_at,
+                        clean_reason,
+                        now.isoformat(),
+                    ),
+                )
+                conn.commit()
+        except sqlite3.Error:
+            logger.exception("Database error while creating lock override")
+            return build_tool_error(
+                error_code="STORE_UNAVAILABLE",
+                message="Unable to generate emergency lock override right now.",
+                recovery_instructions=(
+                    "Log an urgent 'access_lockout' ticket via create_support_or_maintenance_ticket "
+                    "for immediate on-call dispatch."
+                ),
+            )
+
+        return {
+            "status": "approved",
+            "override_id": override_id,
+            "reservation_id": active["reservation_id"],
+            "property_id": prop_id,
+            "caller_phone": caller,
+            "temporary_pin": temporary_pin,
+            "expires_at": expires_at,
+            "reason": clean_reason,
+            "created_at": now.isoformat(),
         }
 
 

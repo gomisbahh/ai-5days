@@ -15,10 +15,12 @@ ai-5days/
 │   ├── contracts/                   # Baileys <-> ADK multipart & IAM contract
 │   └── tasks.md                     # Dependency-ordered implementation checklist
 ├── .agents-cli-spec.md              # Synchronized ADK specification
-├── app/                             # Python ADK Agent Service (deployed to Agent Runtime)
-│   ├── agent.py                     # Multimodal rental_support_agent + safety callbacks
-│   ├── tools.py                     # Property FAQ, availability, booking & ticket tools
-│   ├── store.py                     # Parameterized SQLite catalog, bookings & tickets
+├── app/                             # Python ADK Multi-Agent Service (Agent Runtime)
+│   ├── agent.py                     # Gemini 4 Coordinator + 3 Specialists + Resumability
+│   ├── guardrails.py                # Runner-wide RentalPolicyGuardrailPlugin(BasePlugin)
+│   ├── schemas.py                   # Explicit Pydantic input/output JSON schemas & enums
+│   ├── tools.py                     # Domain tools + HITL-gated credit & lock-override tools
+│   ├── store.py                     # Parameterized SQLite catalog, bookings, tickets & HITL audit
 │   ├── whatsapp_inbound.py          # Hardened /whatsapp/inbound multipart router
 │   ├── fast_api_app.py              # Unified FastAPI app (ADK + A2A + WhatsApp)
 │   └── app_utils/                   # Session/artifact/A2A utilities
