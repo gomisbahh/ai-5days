@@ -66,6 +66,9 @@ Ask the user: Option A (simple single-project) or Option B (full CI/CD pipeline 
 
 - **Constitution**: Always read `.specify/memory/constitution.md` before proposing architectural or feature changes.
 - **Spec-Driven Workflow**: New features follow `/speckit-specify` -> `/speckit-plan` -> `/speckit-tasks` -> `/speckit-implement` under `specs/<NNN-feature>/` (keeping `.agents-cli-spec.md` synchronized).
+- **Multi-Agent Gemini 4 Routing & HITL (`app/`)**:
+  - `rental_support_agent` (Root Coordinator, `gemini-4-neon`) delegates to `property_concierge_agent` (`gemini-4-hydrogen`), `guest_operations_agent` (`gemini-4-neon`), and `billing_and_escalation_agent` (`gemini-4-carbon`), pinned to `location='global'` on Vertex AI.
+  - Runner-wide guardrails live in `app/guardrails.py` (`RentalPolicyGuardrailPlugin(BasePlugin)`); high-stakes credit and lock-override tools in `app/tools.py` use `FunctionTool(..., require_confirmation=...)` + `ResumabilityConfig(is_resumable=True)`.
 - **Low-Memory WhatsApp Bridge (`whatsapp-bridge/`)**:
   - Uses `@whiskeysockets/baileys` (`syncFullHistory: false`, no `makeInMemoryStore`, `--max-old-space-size=128`, streaming `.ogg` decryption capped at 5 MB).
   - Run `npm --prefix whatsapp-bridge test` whenever modifying `whatsapp-bridge/`.

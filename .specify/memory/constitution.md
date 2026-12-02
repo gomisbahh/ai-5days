@@ -1,17 +1,12 @@
 <!--
 Sync Impact Report
-- Version change: 0.0.0 (template) -> 1.0.0
+- Version change: 1.0.0 -> 1.1.0
 - Modified principles:
-  - [PRINCIPLE_1_NAME] -> I. Spec-Driven Development First (NON-NEGOTIABLE)
-  - [PRINCIPLE_2_NAME] -> II. ADK Scaffold & Model Preservation
-  - [PRINCIPLE_3_NAME] -> III. Ultra-Low-Memory WhatsApp Bridge
-  - [PRINCIPLE_4_NAME] -> IV. Tenant Isolation, Security & Escalation Guardrails
-  - [PRINCIPLE_5_NAME] -> V. Eval-Driven Quality & Deterministic Testing
-- Added sections:
-  - Architecture & Security Constraints
-  - Development Workflow & Quality Gates
+  - II. ADK Scaffold & Model Preservation -> II. ADK Scaffold & Strategic Gemini 4 Model Routing
+  - IV. Tenant Isolation, Security & Escalation Guardrails -> IV. Runner-Wide Guardrail Plugins, Tenant Isolation & HITL Gates
+- Added sections: None (MINOR bump expanding multi-agent routing and HITL governance)
 - Removed sections: None
-- Templates requiring updates: None (core templates resolved dynamically via resolve-template.sh)
+- Templates requiring updates: None
 - Follow-up TODOs: None
 -->
 # Rental Support Agent Constitution
@@ -21,14 +16,14 @@ Sync Impact Report
 ### I. Spec-Driven Development First (NON-NEGOTIABLE)
 Every capability or architectural change MUST flow sequentially through `.specify/memory/constitution.md` -> `specs/<NNN-feature>/spec.md` -> `plan.md` -> `tasks.md` (and synchronized `.agents-cli-spec.md` when agent behavior changes) before application source code is written or modified. Human review of `plan.md` and `tasks.md` is a mandatory gate prior to `/speckit-implement`.
 
-### II. ADK Scaffold & Model Preservation
-The Python agent service MUST be scaffolded and managed via `google-agents-cli` (`adk_python` targeting `agent_runtime`). Engineers and coding agents MUST preserve generated serving entrypoints (`app/app_utils/`, A2A routes, Reasoning Engine adapters, and `VertexAiSessionService` auto-upgrade) and MUST NOT alter scaffolded Gemini model identifiers unless explicitly instructed by the project owner. Python packages MUST be managed exclusively via `uv` (`pyproject.toml` and `uv.lock`).
+### II. ADK Scaffold & Strategic Gemini 4 Model Routing
+The Python agent service MUST be scaffolded and managed via `google-agents-cli` (`adk_python` targeting `agent_runtime`), preserving generated serving entrypoints (`app/app_utils/`, A2A routes, Reasoning Engine adapters, `root_agent` name `rental_support_agent` matching `agents-cli-manifest.yaml`, and `VertexAiSessionService` auto-upgrade). Model selection MUST follow explicit owner-approved Gemini 4 multi-tier routing (`gemini-4-hydrogen` for fast FAQ/availability lookups, `gemini-4-neon` for multimodal coordination and stay operations, and `gemini-4-carbon` for complex billing/policy/escalation reasoning, pinned to `location="global"` when Vertex AI is active) and MUST NOT be altered without owner instruction. Python packages MUST be managed exclusively via `uv` (`pyproject.toml` and `uv.lock`).
 
 ### III. Ultra-Low-Memory WhatsApp Bridge
 WhatsApp connectivity MUST run as a dedicated singleton companion worker (`whatsapp-bridge/`) using direct WebSocket Multi-Device transport (`@whiskeysockets/baileys`) rather than browser-automation frameworks (such as Puppeteer/Chromium). To maintain an idle/active footprint under 128 MB RSS, the bridge MUST disable full history sync (`syncFullHistory: false`), MUST NOT instantiate unbounded in-memory chat stores (`makeInMemoryStore`), MUST decrypt incoming voice notes via streaming (`downloadMediaMessage(..., 'stream')`) with a hard 5 MB byte limit and `finally` temporary-file cleanup, and MUST bound V8 old-space memory (`--max-old-space-size=128`).
 
-### IV. Tenant Isolation, Security & Escalation Guardrails
-Caller identity (`verified_caller_phone`) MUST be derived exclusively from the authenticated WhatsApp transport sender JID—never from phone numbers claimed inside user prompt text. Reservation details, check-in instructions, door codes, and Wi-Fi credentials MUST only be disclosed when `verified_caller_phone` matches an active confirmed booking. Financial commitments (refunds, discounts, lease changes), legal disputes, and physical safety emergencies MUST never be autonomously approved; the agent MUST create a human-escalation support ticket instead.
+### IV. Runner-Wide Guardrail Plugins, Tenant Isolation & HITL Gates
+Caller identity (`verified_caller_phone`) MUST be derived exclusively from the authenticated WhatsApp transport sender JID—never from phone numbers claimed inside user prompt text. Security and output-leak guardrails MUST be enforced via runner-wide ADK `BasePlugin` hooks (`App(plugins=[...])`) so every coordinator and specialist sub-agent inherits protection automatically. High-stakes actions (goodwill refunds/credits and emergency lock overrides) MUST enforce programmatic ADK Human-in-the-Loop confirmation (`ResumabilityConfig(is_resumable=True)` and `FunctionTool(..., require_confirmation=...)`) that halts execution until a human operator confirms.
 
 ### V. Eval-Driven Quality & Deterministic Testing
 Deterministic components (database queries, parameterized SQL, tenant authorization checks, multipart upload limits, JID normalization, and bounded deduplication) MUST be verified via automated unit tests (`uv run pytest` and `node --test`). Non-deterministic LLM wording MUST NOT be asserted in unit tests; agent reasoning, tool usage, grounding, and safety compliance MUST be validated via `agents-cli eval run` against curated datasets and recorded metric thresholds.
@@ -52,4 +47,4 @@ Deterministic components (database queries, parameterized SQL, tenant authorizat
 
 This Constitution supersedes ad-hoc conventions across both Python (`app/`) and Node.js (`whatsapp-bridge/`) components. Any amendment MUST update `.specify/memory/constitution.md` with semantic versioning (`MAJOR` for incompatible principle changes, `MINOR` for new principles or constraints, `PATCH` for clarifications), document rationale in a Sync Impact Report, and verify alignment with `GEMINI.md` and `.agents-cli-spec.md`. Every feature specification, implementation plan, and pull request MUST pass a Constitution Check gate.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-01 | **Last Amended**: 2026-12-01
+**Version**: 1.1.0 | **Ratified**: 2026-12-01 | **Last Amended**: 2026-12-02

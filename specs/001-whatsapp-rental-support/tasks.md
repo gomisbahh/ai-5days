@@ -138,7 +138,7 @@ description: "Actionable, dependency-ordered task list for WhatsApp Property Ren
 - [X] T029 [P] Create minimal singleton container build file (`node:22-alpine`, non-root `node` user, `--max-old-space-size=128`) in `whatsapp-bridge/Dockerfile`
 - [X] T030 [P] Update `GEMINI.md` and `README.md` documenting the dual **GitHub Spec Kit (`/speckit-*`) + `google-agents-cli`** workflow, low-memory Baileys architecture, QR/Pairing setup, and Agent Runtime cloud cutover
 - [X] T031 Run full local verification suite (`uv run pytest`, `npm --prefix whatsapp-bridge test`, `agents-cli lint`) and run `run-security-scanner` across all newly created files in `app/`, `tests/`, and `whatsapp-bridge/`, remediating any findings
-- [ ] T032 Execute `agents-cli eval run` against `tests/eval/datasets/rental_support.json` and iterate on prompts/tool docstrings until all metric thresholds pass (`RESULT: PASS`)
+- [X] T032 Execute `agents-cli eval run` against `tests/eval/datasets/rental_support.json` and iterate on prompts/tool docstrings until all metric thresholds pass (`RESULT: PASS`)
 - [ ] T033 Obtain explicit human approval with test + eval summary, deploy ADK container via `agents-cli deploy` to Google Agent Platform Runtime (`agent_runtime`), verify remote invocation (`agents-cli run --url ... --mode adk`), and produce final `walkthrough.md` including security audit report
 
 ---
