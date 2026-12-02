@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import test from 'node:test';
+import {
+  DisconnectReason,
+  downloadMediaMessage,
+  makeCacheableSignalKeyStore,
+  makeWASocket,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys';
 import { buildInboundUrl } from '../src/adk-client.js';
 import {
   BoundedIdSet,
@@ -12,6 +19,14 @@ import {
   cleanupTempFile,
   streamVoiceNoteToTempFile,
 } from '../src/media.js';
+
+test('Baileys ESM named exports resolve as callable functions', () => {
+  assert.equal(typeof makeWASocket, 'function');
+  assert.equal(typeof useMultiFileAuthState, 'function');
+  assert.equal(typeof makeCacheableSignalKeyStore, 'function');
+  assert.equal(typeof downloadMediaMessage, 'function');
+  assert.equal(typeof DisconnectReason, 'object');
+});
 
 test('BoundedIdSet evicts oldest entry when maxSize is reached', () => {
   const set = new BoundedIdSet(3);

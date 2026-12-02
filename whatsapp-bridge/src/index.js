@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import makeWASocket, {
+import {
   DisconnectReason,
   fetchLatestBaileysVersion,
   isJidBroadcast,
   isJidGroup,
   makeCacheableSignalKeyStore,
+  makeWASocket,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
