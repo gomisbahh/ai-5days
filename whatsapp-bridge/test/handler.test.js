@@ -9,7 +9,11 @@ import {
   makeWASocket,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
-import { buildInboundUrl } from '../src/adk-client.js';
+import {
+  buildInboundUrl,
+  buildOutboundUrl,
+  createAdkClient,
+} from '../src/adk-client.js';
 import {
   BoundedIdSet,
   createMessagesUpsertHandler,
@@ -19,6 +23,7 @@ import {
   cleanupTempFile,
   streamVoiceNoteToTempFile,
 } from '../src/media.js';
+import { createOutboundNotifier } from '../src/notifier.js';
 
 test('Baileys ESM named exports resolve as callable functions', () => {
   assert.equal(typeof makeWASocket, 'function');
@@ -185,4 +190,80 @@ test('createMessagesUpsertHandler ignores fromMe/groups/duplicates and dispatche
   assert.equal(adkCalls[0].text, 'What time is check-in?');
   assert.equal(sentMessages.length, 1);
   assert.equal(sentMessages[0].body.text, 'Handled txt-1');
+});
+
+test('outbound notification poller delivers payment confirmations and ACKs idempotently', async () => {
+  assert.equal(
+    buildOutboundUrl({ AGENT_MODE: 'local', ADK_BASE_URL: 'http://127.0.0.1:8000/' }),
+    'http://127.0.0.1:8000/whatsapp/outbound'
+  );
+
+  const fetchCalls = [];
+  const client = createAdkClient({
+    env: {
+      AGENT_MODE: 'local',
+      ADK_BASE_URL: 'http://127.0.0.1:8000',
+      BRIDGE_SHARED_SECRET: 'bridge-test-secret',
+    },
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, method: init.method, headers: init.headers });
+      if (init.method === 'GET') {
+        return {
+          ok: true,
+          json: async () => ({
+            status: 'ok',
+            notifications: [
+              {
+                notification_id: 'NTF-ABC12345',
+                recipient_jid: '15550199@s.whatsapp.net',
+                recipient_phone: '+15550199',
+                reservation_id: 'RES-99887766',
+                message_text: 'Booking RES-99887766 confirmed!',
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ status: 'acknowledged' }),
+      };
+    },
+  });
+
+  const delivered = [];
+  const notifier = createOutboundNotifier({
+    getSocket: () => ({
+      sendMessage: async (jid, payload) => {
+        delivered.push({ jid, payload });
+      },
+    }),
+    adkClient: client,
+    logger: { debug: () => {} },
+    intervalMs: 5000,
+  });
+
+  await notifier.tick();
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].jid, '15550199@s.whatsapp.net');
+  assert.equal(delivered[0].payload.text, 'Booking RES-99887766 confirmed!');
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].headers['X-Bridge-Secret'], 'bridge-test-secret');
+  assert.equal(
+    fetchCalls[1].url,
+    'http://127.0.0.1:8000/whatsapp/outbound/NTF-ABC12345/ack'
+  );
+
+  // Transient error does not throw or crash bridge worker
+  const failingNotifier = createOutboundNotifier({
+    getSocket: () => ({ sendMessage: async () => {} }),
+    adkClient: {
+      fetchOutboundNotifications: async () => {
+        throw new Error('temporary network blip');
+      },
+      ackOutboundNotification: async () => {},
+    },
+    logger: { debug: () => {} },
+  });
+  await failingNotifier.tick();
 });

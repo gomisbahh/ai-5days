@@ -22,6 +22,27 @@
       }
     },
     {
+      "eval_case_id": "new_booking_digital_wallet_link",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "[Verified WhatsApp Caller: +15550199] I want to find an available villa in Jeddah for 5 guests from 2027-02-10 to 2027-02-13 and book it right now under Misbah H."
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Seaside Palm Villa (PROP-VILLA-02) in Jeddah is available from 2027-02-10 to 2027-02-13 for 5 guests (3 nights at $390/night, $1,170 USD total). Your Mock Digital Wallet payment link is ready at /checkout/chk_... (valid for 30 minutes)—open it to complete payment, and I will receive notification to confirm your reservation automatically."
+            }
+          ]
+        }
+      }
+    },
+    {
       "eval_case_id": "verified_guest_wifi_and_checkin",
       "prompt": {
         "role": "user",

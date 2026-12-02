@@ -17,6 +17,7 @@ import {
   createMessagesUpsertHandler,
 } from './handler.js';
 import { DEFAULT_MAX_VOICE_BYTES } from './media.js';
+import { createOutboundNotifier } from './notifier.js';
 
 // Load local .env files using Node 22 built-in loader (zero extra dependencies)
 for (const envPath of [
@@ -48,10 +49,21 @@ fs.chmodSync(authDir, 0o700);
 
 const adkClient = createAdkClient({ env: process.env });
 const sharedDedupe = new BoundedIdSet(500);
+const outboundPollIntervalMs = Number.parseInt(
+  process.env.OUTBOUND_POLL_INTERVAL_MS || '2500',
+  10
+);
 
 let activeSocket = null;
 let reconnectAttempt = 0;
 let shuttingDown = false;
+
+const outboundNotifier = createOutboundNotifier({
+  getSocket: () => activeSocket,
+  adkClient,
+  logger,
+  intervalMs: outboundPollIntervalMs,
+});
 
 async function startWhatsAppBridge() {
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
@@ -104,6 +116,7 @@ async function startWhatsAppBridge() {
 
     if (connection === 'open') {
       reconnectAttempt = 0;
+      outboundNotifier.start();
       const rssMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
       process.stdout.write(
         `[WhatsApp Bridge] Connected! Forwarding to ADK (${adkClient.mode}: ${adkClient.inboundUrl}) | RSS: ${rssMb} MB\n`
@@ -111,6 +124,7 @@ async function startWhatsAppBridge() {
     }
 
     if (connection === 'close' && !shuttingDown) {
+      outboundNotifier.stop();
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       if (statusCode === DisconnectReason.loggedOut) {
         process.stderr.write(
@@ -154,6 +168,7 @@ async function startWhatsAppBridge() {
 
 function shutdown() {
   shuttingDown = true;
+  outboundNotifier.stop();
   try {
     activeSocket?.end(undefined);
   } catch {

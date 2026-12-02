@@ -27,6 +27,7 @@ from app.app_utils.a2a import attach_a2a_routes
 from app.app_utils.reasoning_engine_adapter import (
     attach_reasoning_engine_routes,
 )
+from app.checkout_web import checkout_router, mark_fastapi_checkout_mounted
 from app.whatsapp_inbound import whatsapp_router
 
 load_dotenv()
@@ -68,6 +69,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+is_cloud_runtime = bool(os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID", "").strip())
+
 app: FastAPI = get_fast_api_app(
     agents_dir=AGENT_DIR,
     web=True,
@@ -75,6 +78,7 @@ app: FastAPI = get_fast_api_app(
     allow_origins=allow_origins,
     session_service_uri=services.SESSION_SERVICE_URI,
     otel_to_cloud=otel_to_cloud,
+    reload_agents=not is_cloud_runtime,
     lifespan=lifespan,
 )
 app.title = "rental-support-agent"
@@ -84,6 +88,8 @@ app.description = "API for interacting with the Agent rental-support-agent"
 # talk to this agent alongside the native adk_api routes.
 attach_reasoning_engine_routes(app)
 app.include_router(whatsapp_router)
+app.include_router(checkout_router)
+mark_fastapi_checkout_mounted()
 
 
 # Main execution

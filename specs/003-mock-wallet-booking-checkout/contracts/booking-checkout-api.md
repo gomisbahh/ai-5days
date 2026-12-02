@@ -1,6 +1,21 @@
 # Interface Contracts: Mock Digital Wallet Payment Link & Automated Booking Confirmation
 
-## 1. ADK Tool Contract (`property_concierge_agent`)
+## 1. ADK Tool Contracts (End-to-End Customer Room Finding, Booking & Stay Lifecycle)
+
+### `search_available_properties` (`property_concierge_agent`)
+- Searches all managed properties by `check_in_date`, `check_out_date`, `guests_count`, optional `city_or_keyword`, optional `max_nightly_rate_usd`, and optional `bringing_pet`, returning all open properties with exact `nights`, `pet_fee_usd`, and `total_price_usd`.
+
+### `check_booking_payment_status` (`property_concierge_agent`, `guest_operations_agent`)
+- Checks status of a specific `checkout_token` or the caller/session's latest Mock Digital Wallet checkout (`pending`, `paid` with `RES-...`, or `expired`).
+
+### `modify_or_reschedule_reservation` (`guest_operations_agent`)
+- Updates `check_in_date`, `check_out_date`, `guests_count`, or `special_requests` on a verified reservation (`RES-...`): applies immediately (with `RFD-...` simulated wallet credit if fewer nights) or returns a Mock Digital Wallet top-up link when extending nights (`price_delta_usd > 0`).
+
+### `manage_stay_checkin_checkout` (`guest_operations_agent`)
+- Executes `check_in` (`confirmed -> checked_in`), `request_late_checkout` (approves `13:00` checkout when no same-day turnover conflicts), or `check_out` (`checked_in -> completed`).
+
+### `cancel_reservation` (`guest_operations_agent`, `billing_and_escalation_agent`)
+- Cancels an upcoming `confirmed` reservation (`status -> 'cancelled'`) for the verified guest and issues a MockPay Wallet refund reference (`RFD-...`).
 
 ### `create_booking_checkout_link`
 - **Assigned Agent**: `property_concierge_agent` (`gemini-4-hydrogen`)

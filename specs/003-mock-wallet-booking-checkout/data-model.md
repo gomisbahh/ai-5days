@@ -27,6 +27,10 @@ Tracks hosted Mock Digital Wallet payment links from creation (`pending`) throug
 | `session_id` | `TEXT NOT NULL` | Originating ADK `session_id`, `CHECK (length(session_id) BETWEEN 1 AND 128)` |
 | `channel` | `TEXT NOT NULL` | `'whatsapp'` or `'web'`, `CHECK (channel IN ('whatsapp', 'web'))` |
 | `sender_jid` | `TEXT NOT NULL` | `DEFAULT ''`, `CHECK (length(sender_jid) <= 128)` (populated when `channel = 'whatsapp'`) |
+| `checkout_type` | `TEXT NOT NULL` | `DEFAULT 'new_booking' CHECK (checkout_type IN ('new_booking', 'modification'))` |
+| `target_reservation_id` | `TEXT NULL` | Nullable; populated when `checkout_type = 'modification'` to update existing `RES-...` upon payment |
+| `special_requests` | `TEXT NOT NULL` | `DEFAULT '' CHECK (length(special_requests) <= 500)` |
+| `bringing_pet` | `INTEGER NOT NULL` | `DEFAULT 0 CHECK (bringing_pet IN (0, 1))` |
 | `created_at` | `TEXT NOT NULL` | ISO-8601 UTC timestamp |
 | `expires_at` | `TEXT NOT NULL` | ISO-8601 UTC timestamp (`created_at + 30 minutes`) |
 | `paid_at` | `TEXT NULL` | ISO-8601 UTC timestamp when `status` transitions to `'paid'` |

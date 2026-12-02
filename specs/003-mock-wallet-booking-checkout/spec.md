@@ -79,6 +79,7 @@ As soon as the guest completes payment on the Mock Digital Wallet web page, the 
 - **FR-007**: Immediately upon successful payment completion, the mock payment gateway MUST notify the rental support assistant on the originating conversation session so the assistant generates and records a booking confirmation message containing the `RES-...` reservation ID, property name, stay dates, total paid, and check-in window.
 - **FR-008**: When the booking originated from WhatsApp, the system MUST proactively deliver the assistant's booking confirmation message to the guest's WhatsApp chat without requiring the guest to send another message first.
 - **FR-009**: Once a reservation is confirmed via payment completion, the guest's session and reservation record MUST immediately qualify for verified-guest self-service (reservation lookup, arrival instructions, and support ticketing).
+- **FR-010**: The assistant MUST handle the complete customer room-finding and stay lifecycle end-to-end within chat—multi-property availability & budget discovery, special requests & pet-fee calculation, payment link status checks, date/guest modifications (with Mock Digital Wallet top-up when extending nights or simulated wallet refund when shortening), self check-in, automatic late check-out approval when turnover allows, self check-out, and upcoming reservation cancellation—never claiming it cannot process bookings or reservation actions in chat.
 
 ### Key Entities *(include if feature involves data)*
 

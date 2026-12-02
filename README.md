@@ -17,17 +17,19 @@ ai-5days/
 ├── .agents-cli-spec.md              # Synchronized ADK specification
 ├── app/                             # Python ADK Multi-Agent Service (Agent Runtime)
 │   ├── agent.py                     # Gemini 4 Coordinator + 3 Specialists + Resumability
+│   ├── checkout_web.py              # CSP/CSRF-hardened Mock Digital Wallet web checkout + ADK callback
 │   ├── guardrails.py                # Runner-wide RentalPolicyGuardrailPlugin(BasePlugin)
 │   ├── schemas.py                   # Explicit Pydantic input/output JSON schemas & enums
-│   ├── tools.py                     # Domain tools + HITL-gated credit & lock-override tools
-│   ├── store.py                     # Parameterized SQLite catalog, bookings, tickets & HITL audit
-│   ├── whatsapp_inbound.py          # Hardened /whatsapp/inbound multipart router
-│   ├── fast_api_app.py              # Unified FastAPI app (ADK + A2A + WhatsApp)
+│   ├── tools.py                     # Domain tools, checkout link generator & HITL tools
+│   ├── store.py                     # Parameterized SQLite catalog, bookings, checkouts, tickets & HITL audit
+│   ├── whatsapp_inbound.py          # Hardened /whatsapp/inbound & /whatsapp/outbound router
+│   ├── fast_api_app.py              # Unified FastAPI app (ADK + A2A + Checkout + WhatsApp)
 │   └── app_utils/                   # Session/artifact/A2A utilities
 ├── whatsapp-bridge/                 # Low-Memory Baileys Companion Worker (~50-75 MB RAM)
 │   ├── src/index.js                 # QR / Pairing Code auth & auto-reconnect loop
 │   ├── src/handler.js               # Bounded 500-ID dedupe & turn routing
 │   ├── src/media.js                 # Streaming .ogg voice-note decryption (5 MB cap)
+│   ├── src/notifier.js              # Proactive outbound WhatsApp payment confirmation poller
 │   └── src/adk-client.js            # Local (X-Bridge-Secret) & Cloud (GCP IAM) client
 └── tests/                           # Unit, integration, and ADK behavioral evaluations
 ```
@@ -53,9 +55,9 @@ agents-cli lint
 
 ### 3. Start Local ADK Server + Link WhatsApp via Baileys
 
-In **Terminal 1** (ADK FastAPI server bound strictly to `127.0.0.1:8000`):
+In **Terminal 1** (ADK FastAPI server bound strictly to `127.0.0.1:8000` with auto-reload):
 ```bash
-uv run uvicorn app.fast_api_app:app --host 127.0.0.1 --port 8000
+uv run uvicorn app.fast_api_app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 In **Terminal 2** (Low-memory Baileys worker, capped at `--max-old-space-size=128`):
@@ -66,6 +68,7 @@ npm --prefix whatsapp-bridge start
 - Scan the printed QR code in **WhatsApp -> Settings -> Linked Devices -> Link a Device** (or set `PAIRING_PHONE_NUMBER=15550199999` in `whatsapp-bridge/.env` for an 8-digit pairing code).
 - Both local processes automatically share `.bridge_secret` (`0600` permissions) for constant-time `X-Bridge-Secret` authentication—or set `BRIDGE_SHARED_SECRET` explicitly in `.env` and `whatsapp-bridge/.env`.
 - Send either a **WhatsApp text message** or a **spoken WhatsApp voice note** from another phone!
+- **Book via Mock Digital Wallet**: Ask to book an available property (e.g., `"Book Downtown Skyline Loft from 2027-02-10 to 2027-02-13 for 2 guests under Misbah"`). Open the returned `http://127.0.0.1:8000/checkout/chk_...` link in your browser, pay with the Mock Digital Wallet, and watch the agent automatically receive the payment notification and send your `RES-...` confirmation back to WhatsApp!
 
 ---
 

@@ -19,11 +19,7 @@ export function resolveLocalBridgeSecret(env = process.env) {
   return '';
 }
 
-/**
- * Build target `/whatsapp/inbound` endpoint URL for either local dev or
- * deployed Google Agent Platform Runtime (`/api` passthrough).
- */
-export function buildInboundUrl(env = process.env) {
+function buildWhatsappEndpointBase(env = process.env) {
   const mode = (env.AGENT_MODE || 'local').trim().toLowerCase();
   if (mode === 'agent_runtime') {
     const resource = (env.AGENT_RUNTIME_RESOURCE || '').trim();
@@ -34,21 +30,38 @@ export function buildInboundUrl(env = process.env) {
       );
     }
     const location = match[2];
-    return `https://${location}-aiplatform.googleapis.com/reasoningEngines/v1/${resource}/api/whatsapp/inbound`;
+    return `https://${location}-aiplatform.googleapis.com/reasoningEngines/v1/${resource}/api/whatsapp`;
   }
 
   const baseUrl = (env.ADK_BASE_URL || 'http://127.0.0.1:8000')
     .trim()
     .replace(/\/+$/, '');
-  return `${baseUrl}/whatsapp/inbound`;
+  return `${baseUrl}/whatsapp`;
 }
 
 /**
- * Lightweight client forwarding text & streamed `.ogg` voice notes to ADK.
+ * Build target `/whatsapp/inbound` endpoint URL for either local dev or
+ * deployed Google Agent Platform Runtime (`/api` passthrough).
+ */
+export function buildInboundUrl(env = process.env) {
+  return `${buildWhatsappEndpointBase(env)}/inbound`;
+}
+
+/**
+ * Build target `/whatsapp/outbound` endpoint URL for proactive confirmations.
+ */
+export function buildOutboundUrl(env = process.env) {
+  return `${buildWhatsappEndpointBase(env)}/outbound`;
+}
+
+/**
+ * Lightweight client forwarding text & streamed `.ogg` voice notes to ADK
+ * and polling proactive outbound notifications (such as payment confirmations).
  */
 export function createAdkClient({ env = process.env, fetchImpl = fetch } = {}) {
   const mode = (env.AGENT_MODE || 'local').trim().toLowerCase();
   const inboundUrl = buildInboundUrl(env);
+  const outboundUrl = buildOutboundUrl(env);
   const sharedSecret = resolveLocalBridgeSecret(env);
 
   if (mode === 'local' && !sharedSecret) {
@@ -63,6 +76,24 @@ export function createAdkClient({ env = process.env, fetchImpl = fetch } = {}) {
           scopes: ['https://www.googleapis.com/auth/cloud-platform'],
         })
       : null;
+
+  async function buildAuthHeaders() {
+    const headers = {};
+    if (sharedSecret) {
+      headers['X-Bridge-Secret'] = sharedSecret;
+    }
+    if (googleAuth) {
+      const client = await googleAuth.getClient();
+      const tokenResponse = await client.getAccessToken();
+      const token =
+        typeof tokenResponse === 'string' ? tokenResponse : tokenResponse?.token;
+      if (!token) {
+        throw new Error('Failed to obtain Google Cloud IAM access token.');
+      }
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }
 
   async function sendInbound({
     senderPhone,
@@ -85,21 +116,7 @@ export function createAdkClient({ env = process.env, fetchImpl = fetch } = {}) {
       form.set('voice_note', audioBlob, 'voice-note.ogg');
     }
 
-    const headers = {};
-    if (sharedSecret) {
-      headers['X-Bridge-Secret'] = sharedSecret;
-    }
-    if (googleAuth) {
-      const client = await googleAuth.getClient();
-      const tokenResponse = await client.getAccessToken();
-      const token =
-        typeof tokenResponse === 'string' ? tokenResponse : tokenResponse?.token;
-      if (!token) {
-        throw new Error('Failed to obtain Google Cloud IAM access token.');
-      }
-      headers.Authorization = `Bearer ${token}`;
-    }
-
+    const headers = await buildAuthHeaders();
     const response = await fetchImpl(inboundUrl, {
       method: 'POST',
       headers,
@@ -117,5 +134,51 @@ export function createAdkClient({ env = process.env, fetchImpl = fetch } = {}) {
     return response.json();
   }
 
-  return { inboundUrl, mode, sendInbound };
+  async function fetchOutboundNotifications(limit = 10) {
+    const headers = await buildAuthHeaders();
+    const response = await fetchImpl(
+      `${outboundUrl}?limit=${encodeURIComponent(String(limit))}`,
+      {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => '');
+      throw new Error(
+        `ADK outbound poll failed (${response.status}): ${errBody.slice(0, 200)}`
+      );
+    }
+    const body = await response.json();
+    return Array.isArray(body?.notifications) ? body.notifications : [];
+  }
+
+  async function ackOutboundNotification(notificationId) {
+    const headers = await buildAuthHeaders();
+    const response = await fetchImpl(
+      `${outboundUrl}/${encodeURIComponent(notificationId)}/ack`,
+      {
+        method: 'POST',
+        headers,
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => '');
+      throw new Error(
+        `ADK outbound ack failed (${response.status}): ${errBody.slice(0, 200)}`
+      );
+    }
+    return response.json();
+  }
+
+  return {
+    inboundUrl,
+    outboundUrl,
+    mode,
+    sendInbound,
+    fetchOutboundNotifications,
+    ackOutboundNotification,
+  };
 }

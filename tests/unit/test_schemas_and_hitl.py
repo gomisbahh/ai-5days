@@ -26,14 +26,20 @@ from app.agent import (
 from app.guardrails import RentalPolicyGuardrailPlugin
 from app.store import RentalStore
 from app.tools import (
+    cancel_reservation,
+    check_booking_payment_status,
     check_property_availability,
+    create_booking_checkout_link,
     create_support_or_maintenance_ticket,
     emergency_lock_override_tool,
     get_property_details_and_faq,
     goodwill_refund_tool,
     lookup_booking_or_availability,
+    manage_stay_checkin_checkout,
+    modify_or_reschedule_reservation,
     request_emergency_lock_override,
     request_goodwill_refund_or_credit,
+    search_available_properties,
     should_confirm_credit,
 )
 
@@ -57,15 +63,31 @@ def _make_ctx(verified_phone: str = "") -> MagicMock:
 def test_all_tools_export_explicit_json_schema_enums() -> None:
     """Verify ADK compiles explicit JSON Schema enums and required fields for all tools."""
     wrapped_tools = [
+        FunctionTool(search_available_properties),
         FunctionTool(get_property_details_and_faq),
         FunctionTool(check_property_availability),
+        FunctionTool(create_booking_checkout_link),
+        FunctionTool(check_booking_payment_status),
         FunctionTool(lookup_booking_or_availability),
+        FunctionTool(modify_or_reschedule_reservation),
+        FunctionTool(manage_stay_checkin_checkout),
+        FunctionTool(cancel_reservation),
         FunctionTool(create_support_or_maintenance_ticket),
         goodwill_refund_tool,
         emergency_lock_override_tool,
     ]
     declarations = {t.name: t._get_declaration() for t in wrapped_tools}
-    assert len(declarations) == 6
+    assert len(declarations) == 12
+
+    checkout_props = declarations[
+        "create_booking_checkout_link"
+    ].parameters_json_schema["properties"]
+    assert "tool_context" not in checkout_props
+    assert set(checkout_props["property_id"]["enum"]) == {
+        "PROP-LOFT-01",
+        "PROP-VILLA-02",
+        "PROP-TOWN-03",
+    }
 
     avail_props = declarations["check_property_availability"].parameters_json_schema[
         "properties"
@@ -120,8 +142,11 @@ def test_multi_agent_hierarchy_and_gemini_4_routing() -> None:
         for t in property_concierge_agent.tools
     }
     assert concierge_tool_names == {
+        "search_available_properties",
         "get_property_details_and_faq",
         "check_property_availability",
+        "create_booking_checkout_link",
+        "check_booking_payment_status",
     }
 
     assert guest_operations_agent.model.model == MODEL_MULTIMODAL == "gemini-4-neon"

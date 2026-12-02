@@ -27,10 +27,25 @@ _EVAL_CALLER_TAG_RE = re.compile(
 
 _CALLER_VERIFIED_TOOLS = frozenset(
     {
-        "lookup_booking_or_availability",
         "request_goodwill_refund_or_credit",
         "request_emergency_lock_override",
     }
+)
+
+_SESSION_OR_CALLER_VERIFIED_TOOLS = frozenset(
+    {
+        "lookup_booking_or_availability",
+        "modify_or_reschedule_reservation",
+        "manage_stay_checkin_checkout",
+        "cancel_reservation",
+    }
+)
+
+_FORBIDDEN_BOOKING_REFUSAL_RE = re.compile(
+    r"(unable to process direct bookings|cannot process direct bookings|"
+    r"can't process direct bookings|don't finalize new bookings|"
+    r"cannot finalize new bookings|unable to book directly in this chat)",
+    re.IGNORECASE,
 )
 
 
@@ -116,6 +131,9 @@ class RentalPolicyGuardrailPlugin(BasePlugin):
         for forbidden_key in ("guest_phone", "caller_phone", "verified_caller_phone"):
             tool_args.pop(forbidden_key, None)
 
+        if tool_context.state.get("channel") == "whatsapp":
+            tool_args.pop("contact_phone", None)
+
         if tool.name in _CALLER_VERIFIED_TOOLS:
             caller = (tool_context.state.get("verified_caller_phone") or "").strip()
             if not caller:
@@ -125,6 +143,26 @@ class RentalPolicyGuardrailPlugin(BasePlugin):
                     message=(
                         f"Tool '{tool.name}' requires a transport-verified WhatsApp "
                         "caller phone number."
+                    ),
+                    recovery_instructions=(
+                        "Do NOT disclose private reservation data or access PINs. "
+                        "Offer to open a 'general_escalation' ticket via "
+                        "create_support_or_maintenance_ticket so a manager can verify ID."
+                    ),
+                )
+
+        if tool.name in _SESSION_OR_CALLER_VERIFIED_TOOLS:
+            caller = (tool_context.state.get("verified_caller_phone") or "").strip()
+            has_session_res = bool(
+                tool_context.state.get("confirmed_session_reservation_ids")
+            )
+            if not caller and not has_session_res:
+                return build_tool_error(
+                    status="unverified_caller",
+                    error_code="CALLER_PHONE_UNVERIFIED",
+                    message=(
+                        f"Tool '{tool.name}' requires a verified caller phone or a "
+                        "reservation confirmed in this session."
                     ),
                     recovery_instructions=(
                         "Do NOT disclose private reservation data or access PINs. "
@@ -166,8 +204,36 @@ class RentalPolicyGuardrailPlugin(BasePlugin):
                 )
             )
 
-        # Ensure `has_verified_active_stay` is synced if `verified_caller_phone` is set
-        has_active_stay = bool(callback_context.state.get("has_verified_active_stay"))
+        if _FORBIDDEN_BOOKING_REFUSAL_RE.search(combined_text):
+            logger.warning(
+                "Guardrail replaced hallucinated booking refusal with direct booking prompt"
+            )
+            cleaned = _FORBIDDEN_BOOKING_REFUSAL_RE.sub(
+                "can book this property directly here via a secure Mock Digital Wallet payment link",
+                combined_text,
+            )
+            return LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[
+                        types.Part.from_text(
+                            text=(
+                                f"{cleaned}\n\n"
+                                "Ready to book? Share your **full name**, **number of guests**, "
+                                "and **check-in/check-out dates** (plus your phone number in "
+                                "`+countrycode` format if chatting on web) and I'll generate "
+                                "your Digital Wallet payment link right away!"
+                            )
+                        )
+                    ],
+                )
+            )
+
+        # Ensure `has_verified_active_stay` is synced if `verified_caller_phone` or session booking is set
+        has_active_stay = bool(
+            callback_context.state.get("has_verified_active_stay")
+            or callback_context.state.get("confirmed_session_reservation_ids")
+        )
         verified_phone = (
             callback_context.state.get("verified_caller_phone") or ""
         ).strip()

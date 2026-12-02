@@ -224,15 +224,20 @@ def _get_or_init_runner(request: Request) -> tuple[Runner, str]:
 
 
 async def _ensure_locked_whatsapp_session(
-    runner: Runner, app_name: str, normalized_phone: str
+    runner: Runner,
+    app_name: str,
+    normalized_phone: str,
+    sender_jid: str = "",
 ) -> str:
-    """Create or retrieve caller session and lock `verified_caller_phone` in state."""
+    """Create or retrieve caller session and lock `verified_caller_phone` + `sender_jid`."""
     digits = normalized_phone.lstrip("+")
     session_id = f"wa_{digits}"
-    locked_state = {
+    locked_state: dict[str, Any] = {
         "verified_caller_phone": normalized_phone,
         "channel": "whatsapp",
     }
+    if sender_jid:
+        locked_state["sender_jid"] = sender_jid
 
     session = await runner.session_service.get_session(
         app_name=app_name,
@@ -251,6 +256,7 @@ async def _ensure_locked_whatsapp_session(
     if (
         session.state.get("verified_caller_phone") != normalized_phone
         or session.state.get("channel") != "whatsapp"
+        or (sender_jid and session.state.get("sender_jid") != sender_jid)
     ):
         state_event = Event(
             author="system",
@@ -337,6 +343,7 @@ async def whatsapp_inbound(
         runner=runner,
         app_name=app_name,
         normalized_phone=normalized_phone,
+        sender_jid=clean_jid,
     )
 
     user_message = types.Content(role="user", parts=parts)
@@ -385,4 +392,41 @@ async def whatsapp_inbound(
         "message_id": clean_msg_id,
         "hitl_status": hitl_status,
         "reply_text": final_reply,
+    }
+
+
+@whatsapp_router.get("/outbound")
+async def whatsapp_outbound_pending(
+    response: Response,
+    limit: int = 10,
+    x_bridge_secret: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """Return pending proactive outbound WhatsApp messages (e.g. payment confirmations)."""
+    _apply_security_headers(response)
+    verify_bridge_auth(x_bridge_secret)
+    notifications = get_rental_store().list_pending_outbound_whatsapp(limit=limit)
+    return {
+        "status": "ok",
+        "notifications": notifications,
+    }
+
+
+@whatsapp_router.post("/outbound/{notification_id}/ack")
+async def whatsapp_outbound_ack(
+    notification_id: str,
+    response: Response,
+    x_bridge_secret: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """Acknowledge delivery of a proactive outbound WhatsApp notification."""
+    _apply_security_headers(response)
+    verify_bridge_auth(x_bridge_secret)
+    updated = get_rental_store().ack_outbound_whatsapp(notification_id)
+    if not updated:
+        raise HTTPException(
+            status_code=404,
+            detail="Outbound notification not found.",
+        )
+    return {
+        "status": "acknowledged",
+        "notification_id": notification_id.strip().upper(),
     }

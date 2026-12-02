@@ -7,9 +7,14 @@ from typing import Any
 from google.adk.tools import FunctionTool, ToolContext
 from pydantic import ValidationError
 
+from app.checkout_web import resolve_checkout_base_url
 from app.schemas import (
     AvailabilityCheckRequest,
     AvailabilityCheckResponse,
+    AvailablePropertySearchRequest,
+    BookingCheckoutRequest,
+    BookingCheckoutResponse,
+    CancelReservationRequest,
     EmergencyLockOverrideRequest,
     EmergencyLockOverrideResponse,
     GoodwillCreditRequest,
@@ -19,7 +24,10 @@ from app.schemas import (
     PropertySearchRequest,
     PropertySearchResponse,
     ReservationLookupRequest,
+    ReservationModifyRequest,
     ReservationPropertyFilter,
+    StayActionLiteral,
+    StayCheckinCheckoutRequest,
     SupportTicketRequest,
     SupportTicketResponse,
     TicketCategory,
@@ -75,6 +83,60 @@ def get_property_details_and_faq(property_query: str) -> dict[str, Any]:
     ).model_dump()
 
 
+def search_available_properties(
+    check_in_date: str,
+    check_out_date: str,
+    guests_count: int = 1,
+    city_or_keyword: str = "",
+    max_nightly_rate_usd: int = 0,
+    bringing_pet: bool = False,
+) -> dict[str, Any]:
+    """Find all open, bookable rental properties matching dates, guest count, budget, and pet rules.
+
+    Use this tool whenever a customer asks to find an available room, loft, villa, or
+    townhouse for specific dates, group size, city, amenity keyword, pet requirement,
+    or nightly budget. Every returned property can be booked immediately in chat via
+    `create_booking_checkout_link`.
+
+    Args:
+        check_in_date: Desired arrival date in ISO YYYY-MM-DD format.
+        check_out_date: Desired departure date in ISO YYYY-MM-DD format.
+        guests_count: Number of guests staying (default 1, up to 20).
+        city_or_keyword: Optional city ('Austin', 'Jeddah', 'Chicago'), amenity, or '' for all.
+        max_nightly_rate_usd: Optional max nightly rate in USD (0 means no budget cap).
+        bringing_pet: Set True if bringing a dog/pet to filter pet-friendly listings and include pet fee.
+
+    Returns:
+        Dictionary with matching open properties, nights, pet fees, and total USD prices.
+    """
+    try:
+        req = AvailablePropertySearchRequest(
+            check_in_date=check_in_date,
+            check_out_date=check_out_date,
+            guests_count=guests_count,
+            city_or_keyword=city_or_keyword,
+            max_nightly_rate_usd=max_nightly_rate_usd,
+            bringing_pet=bringing_pet,
+        )
+    except ValidationError as exc:
+        return build_tool_error(
+            error_code="INVALID_SEARCH_PARAMETERS",
+            message=f"Search validation error: {exc.errors()[0]['msg']}",
+            recovery_instructions=(
+                "Pass valid YYYY-MM-DD check_in_date and check_out_date, and guests_count >= 1."
+            ),
+        )
+
+    return get_rental_store().search_available_properties(
+        check_in_date=req.check_in_date,
+        check_out_date=req.check_out_date,
+        guests_count=req.guests_count,
+        city_or_keyword=req.city_or_keyword,
+        max_nightly_rate_usd=req.max_nightly_rate_usd,
+        bringing_pet=req.bringing_pet,
+    )
+
+
 def check_property_availability(
     property_id: PropertyIdLiteral,
     check_in_date: str,
@@ -116,6 +178,351 @@ def check_property_availability(
     return result
 
 
+def create_booking_checkout_link(
+    property_id: PropertyIdLiteral,
+    check_in_date: str,
+    check_out_date: str,
+    guest_name: str,
+    guests_count: int,
+    tool_context: ToolContext,
+    contact_phone: str = "",
+    bringing_pet: bool = False,
+    special_requests: str = "",
+) -> dict[str, Any]:
+    """Generate a hosted Mock Digital Wallet payment link to book an available property.
+
+    Call this tool when a user wants to book/reserve a property for specific check-in
+    and check-out dates. Never refuse booking requests and never collect credit card
+    numbers in chat; generate this Digital Wallet payment link so the guest pays in
+    their browser and you automatically receive payment confirmation to finalize `RES-...`.
+
+    Args:
+        property_id: Managed property code ('PROP-LOFT-01', 'PROP-VILLA-02', or 'PROP-TOWN-03').
+        check_in_date: Arrival date in ISO YYYY-MM-DD format (e.g. '2026-12-15').
+        check_out_date: Departure date in ISO YYYY-MM-DD format (e.g. '2026-12-18').
+        guest_name: Full name of the primary guest (2 to 100 characters).
+        guests_count: Total number of guests staying (must be <= property max_guests).
+        contact_phone: Guest phone in E.164 format (e.g. '+15550199'). Automatically
+            filled on WhatsApp; required when booking from web chat without a bound phone.
+        bringing_pet: Set True if the guest is bringing a pet (validates pet policy & $50 fee).
+        special_requests: Optional arrival time or special stay notes (up to 500 characters).
+
+    Returns:
+        A schema-validated dictionary containing 'payment_url', 'checkout_token',
+        'amount_usd', 'nights', and 'expires_at', or a guided error with recovery steps.
+    """
+    try:
+        req = BookingCheckoutRequest(
+            property_id=property_id,
+            check_in_date=check_in_date,
+            check_out_date=check_out_date,
+            guest_name=guest_name,
+            guests_count=guests_count,
+            contact_phone=contact_phone,
+            bringing_pet=bringing_pet,
+            special_requests=special_requests,
+        )
+    except ValidationError as exc:
+        return build_tool_error(
+            error_code="INVALID_BOOKING_INPUT",
+            message=f"Booking validation error: {exc.errors()[0]['msg']}",
+            recovery_instructions=(
+                "Verify property_id ('PROP-LOFT-01', 'PROP-VILLA-02', or 'PROP-TOWN-03'), "
+                "YYYY-MM-DD check_in_date/check_out_date, guest_name (2-100 chars), "
+                "and guests_count (integer >= 1), asking the guest for any missing field."
+            ),
+        )
+
+    channel = (
+        "whatsapp"
+        if tool_context.state.get("channel") == "whatsapp"
+        else "web"
+    )
+    verified_phone = (tool_context.state.get("verified_caller_phone") or "").strip()
+
+    if channel == "whatsapp" or verified_phone:
+        resolved_phone = verified_phone
+    else:
+        resolved_phone = req.contact_phone.strip()
+
+    if not resolved_phone:
+        return build_tool_error(
+            error_code="MISSING_CONTACT_PHONE",
+            message="A guest contact phone number in E.164 format is required to create the booking link.",
+            recovery_instructions=(
+                "Politely ask the guest for their phone number including country code "
+                "(for example '+15550199' or '+966500000199') and then call "
+                "create_booking_checkout_link again."
+            ),
+        )
+
+    session_obj = getattr(tool_context, "session", None)
+    app_name = getattr(session_obj, "app_name", None) or "app"
+    session_id = getattr(session_obj, "id", None) or "default"
+    user_id = getattr(tool_context, "user_id", None) or resolved_phone
+    sender_jid = str(tool_context.state.get("sender_jid") or "").strip()
+
+    inv_ctx = getattr(tool_context, "_invocation_context", None)
+    sess_svc = getattr(inv_ctx, "session_service", None)
+    art_svc = getattr(inv_ctx, "artifact_service", None)
+
+    created = get_rental_store().create_booking_checkout(
+        property_id=req.property_id,
+        check_in_date=req.check_in_date,
+        check_out_date=req.check_out_date,
+        guest_name=req.guest_name,
+        guest_phone=resolved_phone,
+        guests_count=req.guests_count,
+        app_name=app_name,
+        user_id=user_id,
+        session_id=session_id,
+        channel=channel,
+        sender_jid=sender_jid,
+        bringing_pet=req.bringing_pet,
+        special_requests=req.special_requests,
+    )
+    if created.get("status") != "payment_link_created":
+        return created
+
+    base_url = resolve_checkout_base_url(
+        session_service=sess_svc,
+        artifact_service=art_svc,
+    )
+    payment_url = f"{base_url}/checkout/{created['checkout_token']}"
+    tool_context.state["last_checkout_token"] = created["checkout_token"]
+    return BookingCheckoutResponse(
+        payment_url=payment_url,
+        **created,
+    ).model_dump()
+
+
+def check_booking_payment_status(
+    tool_context: ToolContext,
+    checkout_token: str = "",
+) -> dict[str, Any]:
+    """Check whether a guest's Mock Digital Wallet payment link is pending, paid, or expired.
+
+    Call this tool when a guest asks 'Did my payment go through?', 'Is my booking confirmed?',
+    or asks you to resend their active payment link.
+
+    Args:
+        checkout_token: Optional checkout token ('chk_...'). Leave empty to inspect the
+            most recent checkout for this caller or chat session.
+
+    Returns:
+        Dictionary with payment status ('pending', 'paid', 'expired', or 'conflict'),
+        confirmed 'reservation_id' if paid, or clickable 'payment_url' if still pending.
+    """
+    token = (
+        checkout_token.strip()
+        or str(tool_context.state.get("last_checkout_token") or "").strip()
+    )
+    caller_phone = str(tool_context.state.get("verified_caller_phone") or "").strip()
+    session_obj = getattr(tool_context, "session", None)
+    session_id = str(getattr(session_obj, "id", "") or "").strip()
+
+    checkout = get_rental_store().get_latest_checkout_status(
+        checkout_token=token,
+        caller_phone=caller_phone,
+        session_id=session_id,
+    )
+    if checkout is None:
+        return build_tool_error(
+            status="not_found",
+            error_code="NO_CHECKOUT_FOUND",
+            message="No recent booking payment link was found for this session or phone.",
+            recovery_instructions=(
+                "Offer to create a fresh booking checkout link via create_booking_checkout_link."
+            ),
+        )
+
+    inv_ctx = getattr(tool_context, "_invocation_context", None)
+    base_url = resolve_checkout_base_url(
+        session_service=getattr(inv_ctx, "session_service", None),
+        artifact_service=getattr(inv_ctx, "artifact_service", None),
+    )
+    if checkout["status"] == "paid" and checkout.get("reservation_id"):
+        tool_context.state["has_verified_active_stay"] = True
+        existing_ids = list(
+            tool_context.state.get("confirmed_session_reservation_ids") or []
+        )
+        if checkout["reservation_id"] not in existing_ids:
+            existing_ids.append(checkout["reservation_id"])
+            tool_context.state["confirmed_session_reservation_ids"] = existing_ids
+
+    return {
+        "status": checkout["status"],
+        "checkout_token": checkout["checkout_token"],
+        "payment_url": f"{base_url}/checkout/{checkout['checkout_token']}",
+        "property_id": checkout["property_id"],
+        "property_name": checkout["property_name"],
+        "check_in_date": checkout["check_in_date"],
+        "check_out_date": checkout["check_out_date"],
+        "amount_usd": checkout["amount_usd"],
+        "reservation_id": checkout.get("reservation_id"),
+        "payment_reference": checkout.get("payment_reference"),
+        "expires_at": checkout["expires_at"],
+    }
+
+
+def modify_or_reschedule_reservation(
+    reservation_id: str,
+    new_check_in_date: str,
+    new_check_out_date: str,
+    tool_context: ToolContext,
+    guests_count: int = 0,
+    special_requests: str = "",
+) -> dict[str, Any]:
+    """Change check-in/check-out dates, guest count, or special requests on an existing booking.
+
+    If the updated stay has the same or fewer nights, the reservation is updated immediately
+    (with a simulated MockPay Wallet refund reference if shorter). If extending stay nights,
+    returns a Mock Digital Wallet payment link for the extra nights that automatically updates
+    the reservation upon payment.
+
+    Args:
+        reservation_id: Verified reservation ID (e.g. 'RES-AUST101').
+        new_check_in_date: Updated arrival date in ISO YYYY-MM-DD format.
+        new_check_out_date: Updated departure date in ISO YYYY-MM-DD format.
+        guests_count: Optional updated guest count (pass 0 to keep existing guest count).
+        special_requests: Optional updated special requests or arrival notes.
+
+    Returns:
+        Updated reservation confirmation or Mock Digital Wallet payment link for extra nights.
+    """
+    try:
+        req = ReservationModifyRequest(
+            reservation_id=reservation_id.strip().upper(),
+            new_check_in_date=new_check_in_date,
+            new_check_out_date=new_check_out_date,
+            guests_count=guests_count,
+            special_requests=special_requests,
+        )
+    except ValidationError as exc:
+        return build_tool_error(
+            error_code="INVALID_MODIFICATION_INPUT",
+            message=f"Invalid modification input: {exc.errors()[0]['msg']}",
+            recovery_instructions=(
+                "Pass a valid 'RES-...' reservation_id and YYYY-MM-DD dates."
+            ),
+        )
+
+    verified_phone = str(tool_context.state.get("verified_caller_phone") or "").strip()
+    session_ids = list(
+        tool_context.state.get("confirmed_session_reservation_ids") or []
+    )
+    session_obj = getattr(tool_context, "session", None)
+    channel = "whatsapp" if tool_context.state.get("channel") == "whatsapp" else "web"
+
+    outcome = get_rental_store().modify_reservation(
+        reservation_id=req.reservation_id,
+        new_check_in_date=req.new_check_in_date,
+        new_check_out_date=req.new_check_out_date,
+        guests_count=req.guests_count,
+        special_requests=req.special_requests,
+        verified_caller_phone=verified_phone,
+        session_confirmed_ids=session_ids,
+        app_name=getattr(session_obj, "app_name", None) or "app",
+        user_id=getattr(tool_context, "user_id", None) or verified_phone or "default",
+        session_id=getattr(session_obj, "id", None) or "default",
+        channel=channel,
+        sender_jid=str(tool_context.state.get("sender_jid") or "").strip(),
+    )
+    if outcome.get("status") == "payment_required_for_extension":
+        inv_ctx = getattr(tool_context, "_invocation_context", None)
+        base_url = resolve_checkout_base_url(
+            session_service=getattr(inv_ctx, "session_service", None),
+            artifact_service=getattr(inv_ctx, "artifact_service", None),
+        )
+        outcome["payment_url"] = f"{base_url}/checkout/{outcome['checkout_token']}"
+        tool_context.state["last_checkout_token"] = outcome["checkout_token"]
+    return outcome
+
+
+def manage_stay_checkin_checkout(
+    reservation_id: str,
+    action: StayActionLiteral,
+    tool_context: ToolContext,
+) -> dict[str, Any]:
+    """Perform self check-in, request a complimentary late check-out, or complete check-out.
+
+    Args:
+        reservation_id: Verified reservation ID (e.g. 'RES-AUST101').
+        action: One of 'check_in' (marks stay checked_in & returns Wi-Fi/door PINs),
+            'request_late_checkout' (approves 13:00 checkout if no same-day arrival conflicts),
+            or 'check_out' (marks stay completed).
+
+    Returns:
+        Updated stay status, arrival credentials (on check_in), or late check-out decision.
+    """
+    try:
+        req = StayCheckinCheckoutRequest(
+            reservation_id=reservation_id.strip().upper(),
+            action=action,
+        )
+    except ValidationError as exc:
+        return build_tool_error(
+            error_code="INVALID_STAY_ACTION_INPUT",
+            message=f"Invalid stay action: {exc.errors()[0]['msg']}",
+            recovery_instructions=(
+                "Pass a valid 'RES-...' reservation_id and action in "
+                "('check_in', 'request_late_checkout', 'check_out')."
+            ),
+        )
+
+    verified_phone = str(tool_context.state.get("verified_caller_phone") or "").strip()
+    session_ids = list(
+        tool_context.state.get("confirmed_session_reservation_ids") or []
+    )
+    outcome = get_rental_store().manage_stay_status(
+        reservation_id=req.reservation_id,
+        action=req.action,
+        verified_caller_phone=verified_phone,
+        session_confirmed_ids=session_ids,
+    )
+    if outcome.get("status") == "checked_in":
+        tool_context.state["has_verified_active_stay"] = True
+    return outcome
+
+
+def cancel_reservation(
+    reservation_id: str,
+    tool_context: ToolContext,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Cancel an upcoming confirmed reservation and issue a MockPay Digital Wallet refund.
+
+    Args:
+        reservation_id: Verified upcoming reservation ID (e.g. 'RES-AUST101').
+        reason: Optional cancellation reason.
+
+    Returns:
+        Cancellation confirmation with 'refund_reference' ('RFD-...') and refunded USD amount.
+    """
+    try:
+        req = CancelReservationRequest(
+            reservation_id=reservation_id.strip().upper(),
+            reason=reason,
+        )
+    except ValidationError as exc:
+        return build_tool_error(
+            error_code="INVALID_CANCEL_INPUT",
+            message=f"Invalid cancellation request: {exc.errors()[0]['msg']}",
+            recovery_instructions="Pass a valid 'RES-...' reservation_id from lookup_booking_or_availability.",
+        )
+
+    verified_phone = str(tool_context.state.get("verified_caller_phone") or "").strip()
+    session_ids = list(
+        tool_context.state.get("confirmed_session_reservation_ids") or []
+    )
+    return get_rental_store().cancel_reservation(
+        reservation_id=req.reservation_id,
+        reason=req.reason,
+        verified_caller_phone=verified_phone,
+        session_confirmed_ids=session_ids,
+    )
+
+
 def lookup_booking_or_availability(
     property_filter: ReservationPropertyFilter,
     tool_context: ToolContext,
@@ -152,6 +559,35 @@ def lookup_booking_or_availability(
         )
 
     verified_phone = (tool_context.state.get("verified_caller_phone") or "").strip()
+    session_confirmed_ids = list(
+        tool_context.state.get("confirmed_session_reservation_ids") or []
+    )
+    prop_id = "" if req.property_filter == "all" else req.property_filter
+
+    if not verified_phone and session_confirmed_ids:
+        bookings = get_rental_store().get_reservations_by_ids(
+            reservation_ids=session_confirmed_ids,
+            property_id=prop_id,
+        )
+        if not bookings:
+            return build_tool_error(
+                status="not_found",
+                error_code="NO_RESERVATIONS_FOR_SESSION",
+                message="No confirmed reservations matched that property filter in this session.",
+                recovery_instructions=(
+                    "Call lookup_booking_or_availability('all') to view the reservation "
+                    "confirmed during this session."
+                ),
+            )
+        if any(b.get("status") in ("confirmed", "checked_in") for b in bookings):
+            tool_context.state["has_verified_active_stay"] = True
+        return {
+            "status": "success",
+            "verified_caller_phone": "session_paid_checkout",
+            "count": len(bookings),
+            "reservations": bookings,
+        }
+
     if not verified_phone:
         return build_tool_error(
             status="unverified_caller",
@@ -178,7 +614,6 @@ def lookup_booking_or_availability(
             ),
         )
 
-    prop_id = "" if req.property_filter == "all" else req.property_filter
     bookings = get_rental_store().get_reservations_for_verified_caller(
         verified_caller_phone=normalized_caller,
         property_id=prop_id,
