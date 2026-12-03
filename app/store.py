@@ -339,6 +339,12 @@ class RentalStore:
 
         CREATE INDEX IF NOT EXISTS idx_web_chat_messages_session_id
             ON web_chat_messages(adk_session_id, message_id);
+
+        CREATE TABLE IF NOT EXISTS adk_session_mappings (
+            external_key TEXT PRIMARY KEY,
+            adk_session_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
         """
         with self._connect() as conn:
             conn.executescript(schema_sql)
@@ -2480,6 +2486,56 @@ class RentalStore:
             "adk_user_id": adk_user_id,
             "expires_at": expires_at,
         }
+
+    def get_mapped_adk_session_id(self, external_key: str) -> str | None:
+        """Resolve a stable external key (`web_...` or `wa_...`) to a Vertex AI session ID."""
+        clean_key = (external_key or "").strip()
+        if not clean_key:
+            return None
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT adk_session_id FROM adk_session_mappings WHERE external_key = ?",
+                    (clean_key,),
+                ).fetchone()
+                return str(row["adk_session_id"]) if row else None
+        except sqlite3.Error:
+            logger.exception("Error reading adk_session_mappings")
+            return None
+
+    def save_mapped_adk_session_id(
+        self, external_key: str, adk_session_id: str
+    ) -> None:
+        """Persist mapping from external key (`web_...` / `wa_...`) to Vertex AI session ID."""
+        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO adk_session_mappings (external_key, adk_session_id, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(external_key) DO UPDATE SET
+                    adk_session_id = excluded.adk_session_id,
+                    updated_at = excluded.updated_at
+                """,
+                (external_key.strip(), adk_session_id.strip(), now_iso),
+            )
+            conn.commit()
+
+    def get_external_session_key_for_adk_id(self, adk_session_id: str) -> str | None:
+        """Reverse-lookup external key (`web_...` / `wa_...`) from a Vertex AI session ID."""
+        clean_id = (adk_session_id or "").strip()
+        if not clean_id:
+            return None
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT external_key FROM adk_session_mappings WHERE adk_session_id = ?",
+                    (clean_id,),
+                ).fetchone()
+                return str(row["external_key"]) if row else None
+        except sqlite3.Error:
+            logger.exception("Error reverse-looking up adk_session_mappings")
+            return None
 
     def get_valid_web_chat_session(
         self, raw_session_token: str

@@ -1,6 +1,8 @@
-"""Unit tests for the Cloud Run HTTPS customer web proxy (`deploy_proxy/main.py`)."""
+"""Unit tests for the Cloud Run BFF HTTPS customer web proxy (`deploy_proxy/main.py`)."""
 
 from __future__ import annotations
+
+import re
 
 from fastapi.testclient import TestClient
 
@@ -27,7 +29,6 @@ def test_proxy_route_allowlist_blocks_internal_paths() -> None:
         is True
     )
 
-    # Disallowed internal / admin / WhatsApp / HTTP methods
     assert proxy_main.is_allowed_customer_path("/dev-ui/", "GET") is False
     assert proxy_main.is_allowed_customer_path("/whatsapp/inbound", "POST") is False
     assert proxy_main.is_allowed_customer_path("/whatsapp/outbound", "GET") is False
@@ -45,20 +46,22 @@ def test_build_agent_runtime_api_base() -> None:
     )
 
 
-def test_proxy_forwards_with_iam_bearer_and_preserves_cookies(
+def test_bff_sets_httponly_cookie_validates_csrf_and_forwards_session_id(
     monkeypatch,
 ) -> None:
     monkeypatch.setenv(
         "AGENT_RUNTIME_RESOURCE",
         "projects/coba-sdlc/locations/us-east1/reasoningEngines/999",
     )
+    monkeypatch.setenv("BFF_SESSION_SECRET", "unit-test-bff-secret-0123456789abcdef")
     monkeypatch.setattr(proxy_main, "_get_iam_bearer_token", lambda: "iam-tok-123")
 
     captured: list[dict] = []
 
     class _MockUpstreamResponse:
-        status_code = 200
-        content = b"<html>ok</html>"
+        def __init__(self, body: bytes) -> None:
+            self.status_code = 200
+            self.content = body
 
         class _Headers:
             @staticmethod
@@ -66,7 +69,6 @@ def test_proxy_forwards_with_iam_bearer_and_preserves_cookies(
                 return [
                     ("content-type", "text/html; charset=utf-8"),
                     ("content-encoding", "gzip"),
-                    ("set-cookie", "__Host-rental_web_sid=abc; HttpOnly; Path=/"),
                 ]
 
         headers = _Headers()
@@ -74,30 +76,53 @@ def test_proxy_forwards_with_iam_bearer_and_preserves_cookies(
     class _MockClient:
         async def request(self, **kwargs):
             captured.append(kwargs)
-            return _MockUpstreamResponse()
+            if kwargs["url"].endswith("/api/web"):
+                return _MockUpstreamResponse(
+                    b'<html><head><meta name="csrf-token" content="old" /></head><body><script nonce="n123"></script></body></html>'
+                )
+            return _MockUpstreamResponse(b'{"status":"ok","reply_text":"hi"}')
 
     monkeypatch.setattr(proxy_main, "_get_http_client", lambda: _MockClient())
 
     with TestClient(proxy_main.app) as client:
-        # Root redirects to /web
-        r0 = client.get("/", follow_redirects=False)
-        assert r0.status_code == 307
-        assert r0.headers["location"] == "/web"
+        # 1. Unauthenticated /web/chat/message returns 401
+        unauth = client.post("/web/chat/message", data={"text": "hi"})
+        assert unauth.status_code == 401
 
-        # Blocked internal route returns 404
-        r_blocked = client.get("/dev-ui")
-        assert r_blocked.status_code == 404
-
-        # Allowed /web forwards with IAM Bearer token and X-Forwarded-Proto: https
+        # 2. GET /web sets HttpOnly rental_web_sid cookie and injects BFF csrf token
         r_web = client.get("/web")
         assert r_web.status_code == 200
-        assert len(captured) == 1
-        assert (
-            captured[0]["url"]
-            == "https://us-east1-aiplatform.googleapis.com/reasoningEngines/v1/projects/coba-sdlc/locations/us-east1/reasoningEngines/999/api/web"
-        )
-        assert captured[0]["headers"]["Authorization"] == "Bearer iam-tok-123"
-        assert captured[0]["headers"]["X-Forwarded-Proto"] == "https"
-        assert captured[0]["headers"]["Accept-Encoding"] == "identity"
         assert "content-encoding" not in r_web.headers
-        assert "__Host-rental_web_sid=abc" in r_web.headers.get("set-cookie", "")
+        assert "'nonce-n123'" in r_web.headers.get("content-security-policy", "")
+        assert "rental_web_sid" in client.cookies
+
+        csrf_match = re.search(
+            r'<meta\s+name="csrf-token"\s+content="([^"]+)"', r_web.text
+        )
+        assert csrf_match is not None
+        csrf = csrf_match.group(1)
+        assert csrf != "old"
+
+        # 3. Wrong CSRF returns 403
+        bad = client.post(
+            "/web/chat/message",
+            data={"text": "hi"},
+            headers={"X-CSRF-Token": "wrong"},
+        )
+        assert bad.status_code == 403
+
+        # 4. Valid POST forwards X-Web-Session-Id to Agent Runtime
+        ok = client.post(
+            "/web/chat/message",
+            data={"text": "hi"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert ok.status_code == 200
+        assert captured[-1]["headers"]["Authorization"] == "Bearer iam-tok-123"
+        assert captured[-1]["headers"]["X-Web-Session-Id"].startswith("web_")
+        assert captured[-1]["headers"]["Accept-Encoding"] == "identity"
+
+        # 5. Reset rotates cookie & session ID
+        rst = client.post("/web/chat/reset", headers={"X-CSRF-Token": csrf})
+        assert rst.status_code == 200
+        assert rst.json()["session_id"].startswith("web_")

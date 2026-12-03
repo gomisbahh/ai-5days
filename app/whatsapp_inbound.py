@@ -234,7 +234,7 @@ async def _ensure_locked_whatsapp_session(
 ) -> str:
     """Create or retrieve caller session and lock `verified_caller_phone` + `sender_jid`."""
     digits = normalized_phone.lstrip("+")
-    session_id = f"wa_{digits}"
+    external_key = f"wa_{digits}"
     locked_state: dict[str, Any] = {
         "verified_caller_phone": normalized_phone,
         "channel": "whatsapp",
@@ -242,16 +242,37 @@ async def _ensure_locked_whatsapp_session(
     if sender_jid:
         locked_state["sender_jid"] = sender_jid
 
+    store = get_rental_store()
+    is_vertex_engine = bool(os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID", "").strip())
+
+    if is_vertex_engine:
+        mapped_id = store.get_mapped_adk_session_id(external_key)
+        if mapped_id:
+            session = await runner.session_service.get_session(
+                app_name=app_name,
+                user_id=normalized_phone,
+                session_id=mapped_id,
+            )
+            if session is not None:
+                return session.id
+        created = await runner.session_service.create_session(
+            app_name=app_name,
+            user_id=normalized_phone,
+            state=locked_state,
+        )
+        store.save_mapped_adk_session_id(external_key, created.id)
+        return created.id
+
     session = await runner.session_service.get_session(
         app_name=app_name,
         user_id=normalized_phone,
-        session_id=session_id,
+        session_id=external_key,
     )
     if session is None:
         created = await runner.session_service.create_session(
             app_name=app_name,
             user_id=normalized_phone,
-            session_id=session_id,
+            session_id=external_key,
             state=locked_state,
         )
         return created.id

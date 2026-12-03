@@ -163,19 +163,40 @@ async def _ensure_web_adk_session(
     runner: Runner,
     app_name: str,
     adk_user_id: str,
-    adk_session_id: str,
+    external_session_id: str,
 ) -> str:
-    """Create or retrieve the ADK session pinned to `channel='web'`."""
+    """Create or retrieve the ADK session pinned to `channel='web'` (Vertex-compatible)."""
+    store = get_rental_store()
+    is_vertex_engine = bool(os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID", "").strip())
+
+    if is_vertex_engine:
+        mapped_id = store.get_mapped_adk_session_id(external_session_id)
+        if mapped_id:
+            session = await runner.session_service.get_session(
+                app_name=app_name,
+                user_id=adk_user_id,
+                session_id=mapped_id,
+            )
+            if session is not None:
+                return session.id
+        created = await runner.session_service.create_session(
+            app_name=app_name,
+            user_id=adk_user_id,
+            state={"channel": "web"},
+        )
+        store.save_mapped_adk_session_id(external_session_id, created.id)
+        return created.id
+
     session = await runner.session_service.get_session(
         app_name=app_name,
         user_id=adk_user_id,
-        session_id=adk_session_id,
+        session_id=external_session_id,
     )
     if session is None:
         created = await runner.session_service.create_session(
             app_name=app_name,
             user_id=adk_user_id,
-            session_id=adk_session_id,
+            session_id=external_session_id,
             state={"channel": "web"},
         )
         return created.id
@@ -189,54 +210,11 @@ async def _ensure_web_adk_session(
     return session.id
 
 
-def _render_property_cards_html(properties: list[dict[str, Any]]) -> str:
-    cards: list[str] = []
-    for prop in properties:
-        amenities = prop.get("amenities") or []
-        chips_html = "".join(
-            f'<span class="chip">{_esc(item)}</span>' for item in amenities[:5]
-        )
-        ask_prompt = (
-            f"Hi! Tell me about {prop['name']} ({prop['property_id']}) in {prop['city']} "
-            "and help me check dates to book."
-        )
-        cards.append(
-            f"""
-            <article class="prop-card">
-              <div class="prop-top">
-                <span class="city-badge">{_esc(prop["city"])}</span>
-                <span class="code-badge">{_esc(prop["property_id"])}</span>
-              </div>
-              <h2 class="prop-title">{_esc(prop["name"])}</h2>
-              <p class="prop-addr">{_esc(prop["address_public"])}</p>
-              <div class="prop-meta">
-                <span><strong>${_esc(prop["nightly_rate_usd"])}</strong> / night</span>
-                <span>Up to <strong>{_esc(prop["max_guests"])}</strong> guests</span>
-              </div>
-              <div class="prop-hours">
-                Check-in: {_esc(prop["check_in_window"])} &bull; Check-out: {_esc(prop["check_out_time"])}
-              </div>
-              <div class="chips">{chips_html}</div>
-              <button
-                type="button"
-                class="card-chat-btn"
-                data-ask-prompt="{_esc(ask_prompt)}"
-              >
-                Ask AI Concierge / Book Stay
-              </button>
-            </article>
-            """
-        )
-    return "".join(cards)
-
-
 def _render_storefront_html(
     *,
     nonce: str,
     csrf_token: str,
-    properties: list[dict[str, Any]],
 ) -> str:
-    cards_html = _render_property_cards_html(properties)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -452,6 +430,36 @@ def _render_storefront_html(
       font-weight: 700;
       text-decoration: underline;
     }}
+    .bubble-typing {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 12px 14px;
+    }}
+    .typing-dot {{
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #0f766e;
+      opacity: 0.35;
+      animation: typingBounce 1.2s infinite ease-in-out;
+    }}
+    .typing-dot:nth-child(2) {{
+      animation-delay: 0.2s;
+    }}
+    .typing-dot:nth-child(3) {{
+      animation-delay: 0.4s;
+    }}
+    @keyframes typingBounce {{
+      0%, 80%, 100% {{
+        transform: translateY(0);
+        opacity: 0.35;
+      }}
+      40% {{
+        transform: translateY(-4px);
+        opacity: 1;
+      }}
+    }}
     .hitl-pill {{
       display: inline-block;
       margin-top: 6px;
@@ -509,21 +517,17 @@ def _render_storefront_html(
   <header class="topbar">
     <div>
       <div class="brand">StayVibe Property Rentals</div>
-      <div class="brand-sub">Browse Managed Homes &bull; Book &amp; Manage Stays with our 24/7 AI Agent</div>
+      <div class="brand-sub">Book &amp; Manage Stays Directly with our 24/7 AI Concierge</div>
     </div>
   </header>
 
   <section class="hero">
     <h1>Find &amp; Book Your Next Stay</h1>
     <p>
-      Explore our managed properties below or click the chat icon in the bottom-right corner
-      to search open dates, book via Digital Wallet, check Wi-Fi &amp; door PINs, reschedule, or request support.
+      Click the chat icon in the bottom-right corner to talk with our AI assistant directly —
+      search available properties, book via Digital Wallet, check Wi-Fi &amp; door PINs, reschedule, or request support.
     </p>
   </section>
-
-  <main class="grid">
-    {cards_html}
-  </main>
 
   <button
     id="chat-launcher-btn"
@@ -592,6 +596,7 @@ def _render_storefront_html(
 
       var lastMessageId = 0;
       var unreadCount = 0;
+      var inFlightTurns = 0;
       var mediaRecorder = null;
       var recordedChunks = [];
 
@@ -664,7 +669,7 @@ def _render_storefront_html(
         if (!messagesEl || messagesEl.childNodes.length > 0) return;
         renderMessageBubble(
           'agent',
-          'Welcome! Ask me to search available properties, generate a Digital Wallet booking link, check Wi-Fi & door PINs (with your RES-... ID + phone), reschedule, or send a voice note!',
+          'Welcome! Ask me to search available properties',
           'none'
         );
       }}
@@ -704,13 +709,15 @@ def _render_storefront_html(
       }}
 
       async function pollEvents() {{
+        if (inFlightTurns > 0) return;
         try {{
           var resp = await fetch(
             '/web/chat/events?after_id=' + encodeURIComponent(String(lastMessageId)),
             {{ credentials: 'same-origin' }}
           );
-          if (!resp.ok) return;
+          if (!resp.ok || inFlightTurns > 0) return;
           var data = await resp.json();
+          if (inFlightTurns > 0) return;
           var items = Array.isArray(data.messages) ? data.messages : [];
           for (var i = 0; i < items.length; i++) {{
             var m = items[i];
@@ -727,15 +734,46 @@ def _render_storefront_html(
         }}
       }}
 
+      function showTypingIndicator() {{
+        if (!messagesEl) return null;
+        var existing = document.getElementById('chat-typing-indicator');
+        if (existing) return existing;
+        var bubble = document.createElement('div');
+        bubble.id = 'chat-typing-indicator';
+        bubble.className = 'bubble bubble-agent bubble-typing';
+        bubble.setAttribute('aria-label', 'Rental Support AI is thinking');
+        bubble.setAttribute('role', 'status');
+        for (var i = 0; i < 3; i++) {{
+          var dot = document.createElement('span');
+          dot.className = 'typing-dot';
+          bubble.appendChild(dot);
+        }}
+        messagesEl.appendChild(bubble);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+        return bubble;
+      }}
+
+      function hideTypingIndicator() {{
+        var existing = document.getElementById('chat-typing-indicator');
+        if (existing && existing.parentNode) {{
+          existing.parentNode.removeChild(existing);
+        }}
+      }}
+
       async function sendTurn(textValue, audioBlob, filename) {{
         showStatus('');
-        if (sendBtn) sendBtn.setAttribute('disabled', 'disabled');
+        inFlightTurns += 1;
+        if (sendBtn) {{
+          sendBtn.setAttribute('disabled', 'disabled');
+          sendBtn.textContent = '...';
+        }}
         var form = new FormData();
         if (textValue) form.set('text', textValue);
         if (audioBlob) form.set('voice_note', audioBlob, filename || 'voice-note.webm');
 
         var displayUser = textValue || '[Voice note sent]';
         renderMessageBubble('user', displayUser, 'none');
+        showTypingIndicator();
 
         try {{
           var resp = await fetch('/web/chat/message', {{
@@ -750,14 +788,27 @@ def _render_storefront_html(
             return;
           }}
           var result = await resp.json();
-          if (result.agent_message_id && result.agent_message_id > lastMessageId) {{
-            lastMessageId = result.agent_message_id;
+          hideTypingIndicator();
+          if (result.user_message_id && result.user_message_id > lastMessageId) {{
+            lastMessageId = result.user_message_id;
           }}
-          renderMessageBubble('agent', result.reply_text, result.hitl_status);
+          if (result.agent_message_id) {{
+            if (result.agent_message_id > lastMessageId) {{
+              lastMessageId = result.agent_message_id;
+              renderMessageBubble('agent', result.reply_text, result.hitl_status);
+            }}
+          }} else {{
+            renderMessageBubble('agent', result.reply_text, result.hitl_status);
+          }}
         }} catch (_e) {{
           showStatus('Network error while contacting Rental Support AI.');
         }} finally {{
-          if (sendBtn) sendBtn.removeAttribute('disabled');
+          hideTypingIndicator();
+          inFlightTurns = Math.max(0, inFlightTurns - 1);
+          if (sendBtn) {{
+            sendBtn.removeAttribute('disabled');
+            sendBtn.textContent = 'Send';
+          }}
         }}
       }}
 
@@ -916,11 +967,9 @@ async def rental_web_storefront(request: Request) -> HTMLResponse:
         sid_token = provisioned["session_token"]
         csrf_token = provisioned["csrf_token"]
 
-    properties = store.search_public_properties("all")
     html_content = _render_storefront_html(
         nonce=nonce,
         csrf_token=csrf_token,
-        properties=properties,
     )
     resp = HTMLResponse(content=html_content, status_code=200)
     _apply_web_app_security_headers(resp, nonce=nonce)
@@ -933,12 +982,35 @@ async def rental_web_storefront(request: Request) -> HTMLResponse:
     return resp
 
 
+def _resolve_cloud_proxy_session(
+    request: Request, x_web_session_id: str | None
+) -> dict[str, Any] | None:
+    """Resolve BFF-authenticated session ID when running inside Agent Runtime IAM ingress."""
+    if not os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID", "").strip():
+        return None
+    clean_id = (x_web_session_id or "").strip()
+    if not clean_id or len(clean_id) < 6 or len(clean_id) > 64:
+        return None
+    if not clean_id.startswith("web_"):
+        return None
+    return {
+        "adk_session_id": clean_id,
+        "adk_user_id": f"web_user_{clean_id[4:16]}",
+    }
+
+
 @web_router.get("/web/chat/history")
-async def web_chat_history(request: Request, response: Response) -> dict[str, Any]:
+async def web_chat_history(
+    request: Request,
+    response: Response,
+    x_web_session_id: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
     """Return persisted chat transcript for the active `HttpOnly` web session."""
     _apply_web_app_security_headers(response)
-    sid_token = _read_session_cookie(request)
-    web_sess = get_rental_store().get_valid_web_chat_session(sid_token)
+    web_sess = _resolve_cloud_proxy_session(request, x_web_session_id)
+    if web_sess is None:
+        sid_token = _read_session_cookie(request)
+        web_sess = get_rental_store().get_valid_web_chat_session(sid_token)
     if web_sess is None:
         raise HTTPException(status_code=401, detail="Web chat session expired or invalid.")
 
@@ -960,11 +1032,14 @@ async def web_chat_events(
     request: Request,
     response: Response,
     after_id: int = 0,
+    x_web_session_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     """Return new web chat messages (`message_id > after_id`), such as payment confirmations."""
     _apply_web_app_security_headers(response)
-    sid_token = _read_session_cookie(request)
-    web_sess = get_rental_store().get_valid_web_chat_session(sid_token)
+    web_sess = _resolve_cloud_proxy_session(request, x_web_session_id)
+    if web_sess is None:
+        sid_token = _read_session_cookie(request)
+        web_sess = get_rental_store().get_valid_web_chat_session(sid_token)
     if web_sess is None:
         raise HTTPException(status_code=401, detail="Web chat session expired or invalid.")
 
@@ -987,24 +1062,27 @@ async def web_chat_message(
     text: Annotated[str, Form()] = "",
     voice_note: Annotated[UploadFile | None, File()] = None,
     x_csrf_token: Annotated[str | None, Header()] = None,
+    x_web_session_id: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     """Process a text and/or spoken voice-note turn from the Web App chat drawer."""
     _apply_web_app_security_headers(response)
-    sid_token = _read_session_cookie(request)
     store = get_rental_store()
-    web_sess, auth_state = store.verify_web_session_and_csrf(
-        sid_token, x_csrf_token or ""
-    )
-    if auth_state == "unauthenticated":
-        raise HTTPException(
-            status_code=401,
-            detail="Web chat session expired. Please reload the page.",
+    web_sess = _resolve_cloud_proxy_session(request, x_web_session_id)
+    if web_sess is None:
+        sid_token = _read_session_cookie(request)
+        web_sess, auth_state = store.verify_web_session_and_csrf(
+            sid_token, x_csrf_token or ""
         )
-    if auth_state != "ok" or web_sess is None:
-        raise HTTPException(
-            status_code=403,
-            detail="Invalid security verification token. Please reload the page.",
-        )
+        if auth_state == "unauthenticated":
+            raise HTTPException(
+                status_code=401,
+                detail="Web chat session expired. Please reload the page.",
+            )
+        if auth_state != "ok" or web_sess is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid security verification token. Please reload the page.",
+            )
 
     _enforce_web_chat_rate_limit(web_sess["adk_session_id"])
 
@@ -1042,16 +1120,16 @@ async def web_chat_message(
 
     runner, app_name = _get_or_init_runner(request)
     adk_user_id = web_sess["adk_user_id"]
-    adk_session_id = web_sess["adk_session_id"]
-    await _ensure_web_adk_session(
+    external_session_id = web_sess["adk_session_id"]
+    real_adk_session_id = await _ensure_web_adk_session(
         runner=runner,
         app_name=app_name,
         adk_user_id=adk_user_id,
-        adk_session_id=adk_session_id,
+        external_session_id=external_session_id,
     )
 
     user_row = store.append_web_chat_message(
-        adk_session_id=adk_session_id,
+        adk_session_id=external_session_id,
         sender_role="user",
         message_text=clean_text if clean_text else "[Voice note]",
     )
@@ -1062,7 +1140,7 @@ async def web_chat_message(
     try:
         async for event in runner.run_async(
             user_id=adk_user_id,
-            session_id=adk_session_id,
+            session_id=real_adk_session_id,
             new_message=user_message,
         ):
             if event.content and event.content.parts:
@@ -1097,7 +1175,7 @@ async def web_chat_message(
         )
 
     agent_row = store.append_web_chat_message(
-        adk_session_id=adk_session_id,
+        adk_session_id=external_session_id,
         sender_role="agent",
         message_text=final_reply,
         hitl_status=hitl_status,
@@ -1105,7 +1183,7 @@ async def web_chat_message(
 
     return {
         "status": "ok",
-        "session_id": adk_session_id,
+        "session_id": external_session_id,
         "hitl_status": hitl_status,
         "user_message_id": user_row["message_id"],
         "agent_message_id": agent_row["message_id"],

@@ -110,9 +110,9 @@ def test_web_storefront_security_headers_no_private_leaks_and_portal_redirect(
         body = resp.text
         assert 'id="chat-launcher-btn"' in body
         assert 'id="chat-drawer"' in body
-        assert "Downtown Skyline Loft" in body
-        assert "Seaside Palm Villa" in body
-        assert "Old Town Family Townhouse" in body
+        assert "Downtown Skyline Loft" not in body
+        assert "Seaside Palm Villa" not in body
+        assert "Old Town Family Townhouse" not in body
 
         # Zero restricted stay credentials may appear in public /web HTML
         for secret in isolated_store.get_restricted_secret_values():

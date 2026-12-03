@@ -148,6 +148,8 @@ def _verify_csrf_token(request: Request, submitted_token: str) -> bool:
         or request.cookies.get("checkout_csrf")
         or ""
     )
+    if not cookie_val and os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID", "").strip():
+        cookie_val = (request.headers.get("x-proxy-checkout-csrf") or "").strip()
     if not cookie_val or not submitted_token:
         return False
     return hmac.compare_digest(
@@ -290,7 +292,14 @@ async def notify_agent_and_caller_of_payment(
     runner = _get_checkout_runner(request)
     app_name = checkout.get("app_name") or "app"
     user_id = checkout["user_id"]
-    session_id = checkout["session_id"]
+    external_session_id = checkout["session_id"]
+    store = get_rental_store()
+    is_vertex_engine = bool(os.getenv("GOOGLE_CLOUD_AGENT_ENGINE_ID", "").strip())
+    session_id = (
+        store.get_mapped_adk_session_id(external_session_id) or external_session_id
+        if is_vertex_engine
+        else external_session_id
+    )
     reservation_id = checkout["reservation_id"]
     wallet_label = WALLET_DISPLAY_LABELS.get(
         checkout.get("wallet_method") or "mockpay_balance",
@@ -379,10 +388,14 @@ async def notify_agent_and_caller_of_payment(
             )
         except Exception:
             logger.exception("Failed to enqueue proactive WhatsApp booking confirmation")
-    elif checkout.get("channel") == "web" and session_id:
+    elif checkout.get("channel") == "web" and external_session_id:
         try:
-            get_rental_store().append_web_chat_message(
-                adk_session_id=session_id,
+            web_msg_key = (
+                store.get_external_session_key_for_adk_id(external_session_id)
+                or external_session_id
+            )
+            store.append_web_chat_message(
+                adk_session_id=web_msg_key,
                 sender_role="agent",
                 message_text=confirmation_text,
                 hitl_status="none",
