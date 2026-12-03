@@ -18,8 +18,9 @@
 # the old .env.
 /.agents-cli-original/
 
-# Companion WhatsApp Baileys worker & Spec Kit docs are not needed inside Agent Runtime image
+# Companion WhatsApp Baileys worker, Cloud Run browser proxy & Spec Kit docs are not needed inside Agent Runtime image
 /whatsapp-bridge/
+/deploy_proxy/
 /.specify/
 /specs/
 /.agents/

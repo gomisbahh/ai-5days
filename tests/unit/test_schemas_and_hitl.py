@@ -41,6 +41,7 @@ from app.tools import (
     request_goodwill_refund_or_credit,
     search_available_properties,
     should_confirm_credit,
+    verify_booking_for_web_session,
 )
 
 
@@ -72,12 +73,13 @@ def test_all_tools_export_explicit_json_schema_enums() -> None:
         FunctionTool(modify_or_reschedule_reservation),
         FunctionTool(manage_stay_checkin_checkout),
         FunctionTool(cancel_reservation),
+        FunctionTool(verify_booking_for_web_session),
         FunctionTool(create_support_or_maintenance_ticket),
         goodwill_refund_tool,
         emergency_lock_override_tool,
     ]
     declarations = {t.name: t._get_declaration() for t in wrapped_tools}
-    assert len(declarations) == 12
+    assert len(declarations) == 13
 
     checkout_props = declarations[
         "create_booking_checkout_link"

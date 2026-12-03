@@ -84,7 +84,7 @@ not-subscriptable = "ignore"
 deprecated = "ignore"
 
 [tool.codespell]
-ignore-words-list = "rouge"
+ignore-words-list = "rouge,te"
 skip = "./locust_env/*,uv.lock,.venv,./frontend,./whatsapp-bridge/node_modules,./grading-rubric.md,**/package-lock.json"
 
 

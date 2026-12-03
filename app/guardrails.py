@@ -133,6 +133,15 @@ class RentalPolicyGuardrailPlugin(BasePlugin):
 
         if tool_context.state.get("channel") == "whatsapp":
             tool_args.pop("contact_phone", None)
+            if tool.name == "verify_booking_for_web_session":
+                return build_tool_error(
+                    error_code="WHATSAPP_IDENTITY_IMMUTABLE",
+                    message="WhatsApp caller identity cannot be overridden via web booking verification.",
+                    recovery_instructions=(
+                        "Explain that WhatsApp bookings are locked to the verified WhatsApp "
+                        "sender number and open a 'general_escalation' ticket if needed."
+                    ),
+                )
 
         if tool.name in _CALLER_VERIFIED_TOOLS:
             caller = (tool_context.state.get("verified_caller_phone") or "").strip()

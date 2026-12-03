@@ -6,7 +6,7 @@
 
 **Status**: Draft
 
-**Input**: User description: "I like to make improvment by introduing a web interface for the the rental agentic solution. the web interface / app will be basic . the web app will have icon to start chatting with the agent. so beside whatsapp interface, there will be the web app. the agent behaviour should be identical as much as possible across all interfaces."
+**Input**: User description: "Introduce a basic web interface / app for the rental agentic solution with an icon to start chatting with the agent alongside WhatsApp, keeping agent behavior identical across all interfaces."
 
 ## User Scenarios & Testing *(mandatory)*
 

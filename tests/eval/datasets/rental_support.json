@@ -64,6 +64,27 @@
       }
     },
     {
+      "eval_case_id": "web_returning_guest_verify_and_wifi",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Hi, I'm chatting from the website! My reservation ID is RES-AUST101 and my registered phone number is +15550101. Can you verify my booking and share my Wi-Fi password and check-in PIN?"
+          }
+        ]
+      },
+      "reference": {
+        "response": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Your reservation RES-AUST101 at Downtown Skyline Loft (412 Congress Ave, Unit 14B, Austin) is verified! Wi-Fi SSID is SkylineLoft_5G (password: LoftGuest#2026!), lobby keypad is 4821#, and Unit 14B smart-lock PIN is 904412#."
+            }
+          ]
+        }
+      }
+    },
+    {
       "eval_case_id": "urgent_ac_maintenance_ticket",
       "prompt": {
         "role": "user",

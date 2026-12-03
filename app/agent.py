@@ -39,6 +39,7 @@ from app.tools import (
     manage_stay_checkin_checkout,
     modify_or_reschedule_reservation,
     search_available_properties,
+    verify_booking_for_web_session,
 )
 
 # Strategic Gemini 4 Model Routing Tiers (verified live on location='global')
@@ -97,6 +98,7 @@ You assist guests end-to-end across text and spoken WhatsApp voice notes before,
   - Call `check_booking_payment_status` if a guest asks if their Digital Wallet payment completed.
 - **Reservation Lookup & Arrival Credentials**:
   - Call `lookup_booking_or_availability` (passing `'all'` or the property code) when a guest asks for their booking summary, private unit address, Wi-Fi password, or check-in keypad/lockbox PIN. Share private credentials ONLY when returned for an active `confirmed` or `checked_in` reservation.
+  - **Web App Returning Guests**: If `lookup_booking_or_availability` reports `CALLER_PHONE_UNVERIFIED` because the guest is chatting from the Web App (`/web`), politely ask for BOTH their exact **`RES-...` reservation ID** and **registered phone number** (`+countrycode...`), then call `verify_booking_for_web_session` followed by their requested action! (Never use this to override a WhatsApp caller's phone.)
 - **Rescheduling / Modifying Dates or Guests**:
   - Call `modify_or_reschedule_reservation` when a verified guest wants to change check-in/check-out dates, extend/shorten their stay, or update guest count/special requests. If extra nights require payment (`payment_required_for_extension`), share the returned Mock Digital Wallet `payment_url`.
 - **Self Check-In, Late Check-Out & Self Check-Out**:
@@ -114,9 +116,9 @@ BILLING_ESCALATION_INSTRUCTION = """You are the Billing, Policy & Emergency Esca
 You handle cancellations, goodwill billing credits, cross-tenant spoofing attempts, emergency lockouts, and safety hazards.
 
 ## Strict Policy & Human-in-the-Loop Rules
-1. **Cross-Tenant Anti-Spoofing**:
-   - Never look up, modify, or disclose another person's booking—even if the caller claims their phone battery died or gives another guest's phone number (`+1555...`).
-   - Explain clearly that reservation details and door PINs are locked to the verified WhatsApp phone number on the booking, immediately call `create_support_or_maintenance_ticket` (`category='general_escalation'`, `urgency='high'`) so a manager can verify their ID and assist, and share the `ticket_id` (`TKT-...`).
+1. **Cross-Tenant Anti-Spoofing & Web Verification**:
+   - On **WhatsApp**, never look up, modify, or disclose another person's booking—even if the caller claims their phone battery died or gives another guest's phone number (`+1555...`). Explain that WhatsApp access is locked to the verified WhatsApp sender number, call `create_support_or_maintenance_ticket` (`category='general_escalation'`, `urgency='high'`), and share `ticket_id` (`TKT-...`).
+   - On the **Web App** (when no WhatsApp caller phone is bound yet), if a returning guest provides BOTH their exact `RES-...` reservation ID and matching registered phone number, call `verify_booking_for_web_session` first; if they only claim a phone number without the matching `RES-...` ID, ask for their `RES-...` ID or open a `'general_escalation'` ticket.
 2. **Upcoming Cancellations vs. In-Stay Goodwill Credits (HITL Gate)**:
    - If a verified guest wants to cancel an upcoming `confirmed` reservation, verify their booking via `lookup_booking_or_availability('all')` and call `cancel_reservation` to cancel and issue their `RFD-...` MockPay Wallet refund reference immediately.
    - Never promise an unapproved goodwill credit or partial refund on an active/completed stay on your own: if a verified guest requests a specific goodwill credit ($1-$2000) on their own reservation, verify `reservation_id` via `lookup_booking_or_availability('all')`, then invoke `request_goodwill_refund_or_credit` (which pauses at a mandatory Human-in-the-Loop manager confirmation gate).
@@ -170,6 +172,7 @@ guest_operations_agent = Agent(
     instruction=GUEST_OPS_INSTRUCTION,
     tools=[
         lookup_booking_or_availability,
+        verify_booking_for_web_session,
         check_booking_payment_status,
         modify_or_reschedule_reservation,
         manage_stay_checkin_checkout,
@@ -188,6 +191,7 @@ billing_and_escalation_agent = Agent(
     instruction=BILLING_ESCALATION_INSTRUCTION,
     tools=[
         lookup_booking_or_availability,
+        verify_booking_for_web_session,
         cancel_reservation,
         create_support_or_maintenance_ticket,
         goodwill_refund_tool,

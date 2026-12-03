@@ -28,6 +28,7 @@ from app.app_utils.reasoning_engine_adapter import (
     attach_reasoning_engine_routes,
 )
 from app.checkout_web import checkout_router, mark_fastapi_checkout_mounted
+from app.web_app import web_router
 from app.whatsapp_inbound import whatsapp_router
 
 load_dotenv()
@@ -89,6 +90,7 @@ app.description = "API for interacting with the Agent rental-support-agent"
 attach_reasoning_engine_routes(app)
 app.include_router(whatsapp_router)
 app.include_router(checkout_router)
+app.include_router(web_router)
 mark_fastapi_checkout_mounted()
 
 

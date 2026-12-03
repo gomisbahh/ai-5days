@@ -227,6 +227,37 @@ class CancelReservationRequest(BaseModel):
     )
 
 
+class WebBookingVerifyRequest(BaseModel):
+    """Strict input contract for `verify_booking_for_web_session`."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reservation_id: str = Field(
+        ...,
+        pattern=r"^RES-[A-Z0-9]{4,12}$",
+        description="Exact reservation ID (e.g. 'RES-AUST101').",
+    )
+    registered_phone: str = Field(
+        ...,
+        min_length=7,
+        max_length=24,
+        description="Phone number registered on the reservation in E.164 format (e.g. '+15550101').",
+    )
+
+
+class WebBookingVerifyResponse(BaseModel):
+    """Validated output contract for `verify_booking_for_web_session`."""
+
+    status: Literal["verified"]
+    reservation_id: str
+    property_id: str
+    property_name: str
+    guest_name: str
+    check_in_date: str
+    check_out_date: str
+    booking_status: str
+
+
 class ReservationLookupRequest(BaseModel):
     """Strict input contract for `lookup_booking_or_availability`."""
 

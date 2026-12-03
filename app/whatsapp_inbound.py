@@ -39,6 +39,7 @@ MESSAGE_ID_REGEX = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 ALLOWED_AUDIO_MIMES = frozenset(
     {
         "audio/ogg",
+        "audio/webm",
         "audio/mpeg",
         "audio/mp4",
         "audio/wav",
@@ -154,6 +155,8 @@ def has_valid_audio_magic_bytes(data: bytes, base_mime: str) -> bool:
         return False
     if base_mime == "audio/ogg":
         return data[:4] == b"OggS"
+    if base_mime == "audio/webm":
+        return data[:4] == b"\x1a\x45\xdf\xa3"
     if base_mime in {"audio/wav", "audio/x-wav"}:
         return data[:4] == b"RIFF" and data[8:12] == b"WAVE"
     if base_mime == "audio/mpeg":

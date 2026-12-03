@@ -114,15 +114,20 @@ def _enforce_checkout_ip_rate_limit(request: Request) -> bool:
     return True
 
 
+def _is_https_request(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+    return request.url.scheme == "https" or proto == "https"
+
+
 def _csrf_cookie_name(request: Request) -> str:
     """Use `__Host-` cookie prefix over HTTPS and loopback-compatible name over HTTP."""
-    if request.url.scheme == "https":
+    if _is_https_request(request):
         return "__Host-checkout_csrf"
     return "checkout_csrf"
 
 
 def _set_csrf_cookie(response: Response, request: Request, token: str) -> None:
-    is_https = request.url.scheme == "https"
+    is_https = _is_https_request(request)
     cookie_name = _csrf_cookie_name(request)
     # `__Host-` requires `Path=/` and `Secure=True`; HTTP loopback uses `Path=/checkout`
     cookie_path = "/" if is_https else "/checkout"
@@ -374,6 +379,16 @@ async def notify_agent_and_caller_of_payment(
             )
         except Exception:
             logger.exception("Failed to enqueue proactive WhatsApp booking confirmation")
+    elif checkout.get("channel") == "web" and session_id:
+        try:
+            get_rental_store().append_web_chat_message(
+                adk_session_id=session_id,
+                sender_role="agent",
+                message_text=confirmation_text,
+                hitl_status="none",
+            )
+        except Exception:
+            logger.exception("Failed to append proactive Web App chat confirmation")
 
     return confirmation_text
 

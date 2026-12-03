@@ -22,6 +22,7 @@ ai-5days/
 │   ├── schemas.py                   # Explicit Pydantic input/output JSON schemas & enums
 │   ├── tools.py                     # Domain tools, checkout link generator & HITL tools
 │   ├── store.py                     # Parameterized SQLite catalog, bookings, checkouts, tickets & HITL audit
+│   ├── web_app.py                   # Customer Rental Web App (/web) + floating Agent Chat drawer
 │   ├── whatsapp_inbound.py          # Hardened /whatsapp/inbound & /whatsapp/outbound router
 │   ├── fast_api_app.py              # Unified FastAPI app (ADK + A2A + Checkout + WhatsApp)
 │   └── app_utils/                   # Session/artifact/A2A utilities
@@ -59,6 +60,7 @@ In **Terminal 1** (ADK FastAPI server bound strictly to `127.0.0.1:8000` with au
 ```bash
 uv run uvicorn app.fast_api_app:app --host 127.0.0.1 --port 8000 --reload
 ```
+- **Customer Web App Interface**: Open **`http://127.0.0.1:8000/web`** in your browser to browse rental listings and click the bottom-right **Chat with Agent** icon (supports text, voice notes, clickable Mock Digital Wallet booking links, live post-payment confirmations, and `RES-...` + phone booking verification—identical to WhatsApp!).
 
 In **Terminal 2** (Low-memory Baileys worker, capped at `--max-old-space-size=128`):
 ```bash

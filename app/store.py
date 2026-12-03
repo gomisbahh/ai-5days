@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -301,6 +303,42 @@ class RentalStore:
 
         CREATE INDEX IF NOT EXISTS idx_outbound_whatsapp_status_created
             ON outbound_whatsapp_notifications(status, created_at);
+
+        CREATE TABLE IF NOT EXISTS web_chat_sessions (
+            web_session_token_hash TEXT PRIMARY KEY
+                CHECK (length(web_session_token_hash) = 64),
+            adk_session_id TEXT NOT NULL
+                CHECK (length(adk_session_id) BETWEEN 6 AND 64),
+            adk_user_id TEXT NOT NULL
+                CHECK (length(adk_user_id) BETWEEN 6 AND 64),
+            csrf_token_hash TEXT NOT NULL
+                CHECK (length(csrf_token_hash) = 64),
+            failed_verify_attempts INTEGER NOT NULL DEFAULT 0
+                CHECK (failed_verify_attempts >= 0),
+            invalidated INTEGER NOT NULL DEFAULT 0
+                CHECK (invalidated IN (0, 1)),
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_web_chat_sessions_adk
+            ON web_chat_sessions(adk_session_id);
+
+        CREATE TABLE IF NOT EXISTS web_chat_messages (
+            message_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            adk_session_id TEXT NOT NULL
+                CHECK (length(adk_session_id) BETWEEN 6 AND 64),
+            sender_role TEXT NOT NULL
+                CHECK (sender_role IN ('user', 'agent', 'system_notice')),
+            message_text TEXT NOT NULL
+                CHECK (length(message_text) BETWEEN 1 AND 8000),
+            hitl_status TEXT NOT NULL DEFAULT 'none'
+                CHECK (hitl_status IN ('none', 'pending_confirmation')),
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_web_chat_messages_session_id
+            ON web_chat_messages(adk_session_id, message_id);
         """
         with self._connect() as conn:
             conn.executescript(schema_sql)
@@ -2396,6 +2434,345 @@ class RentalStore:
                 error_code="STORE_UNAVAILABLE",
                 message="Unable to cancel reservation right now.",
                 recovery_instructions="Retry cancel_reservation once.",
+            )
+
+    @staticmethod
+    def _sha256_hex(raw_value: str) -> str:
+        return hashlib.sha256(raw_value.encode("utf-8")).hexdigest()
+
+    def create_web_chat_session(self, ttl_seconds: int = 7200) -> dict[str, str]:
+        """Provision a new server-side web chat session storing only SHA-256 token digests."""
+        raw_sid = secrets.token_urlsafe(32)
+        raw_csrf = secrets.token_urlsafe(32)
+        sid_hash = self._sha256_hex(raw_sid)
+        csrf_hash = self._sha256_hex(raw_csrf)
+        adk_session_id = f"web_{secrets.token_hex(6)}"
+        adk_user_id = f"web_user_{secrets.token_hex(6)}"
+        now = datetime.datetime.now(datetime.UTC)
+        expires_at = (
+            now + datetime.timedelta(seconds=max(300, int(ttl_seconds)))
+        ).isoformat()
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO web_chat_sessions (
+                    web_session_token_hash, adk_session_id, adk_user_id,
+                    csrf_token_hash, failed_verify_attempts, invalidated,
+                    created_at, expires_at
+                ) VALUES (?, ?, ?, ?, 0, 0, ?, ?)
+                """,
+                (
+                    sid_hash,
+                    adk_session_id,
+                    adk_user_id,
+                    csrf_hash,
+                    now.isoformat(),
+                    expires_at,
+                ),
+            )
+            conn.commit()
+
+        return {
+            "session_token": raw_sid,
+            "csrf_token": raw_csrf,
+            "adk_session_id": adk_session_id,
+            "adk_user_id": adk_user_id,
+            "expires_at": expires_at,
+        }
+
+    def get_valid_web_chat_session(
+        self, raw_session_token: str
+    ) -> dict[str, Any] | None:
+        """Fetch an active, non-expired, non-invalidated web chat session."""
+        clean_sid = (raw_session_token or "").strip()
+        if len(clean_sid) < 16 or len(clean_sid) > 128:
+            return None
+
+        sid_hash = self._sha256_hex(clean_sid)
+        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT *
+                    FROM web_chat_sessions
+                    WHERE web_session_token_hash = ?
+                      AND invalidated = 0
+                      AND expires_at > ?
+                    """,
+                    (sid_hash, now_iso),
+                ).fetchone()
+                return dict(row) if row else None
+        except sqlite3.Error:
+            logger.exception("Database error looking up web_chat_session")
+            return None
+
+    def rotate_or_verify_web_csrf_for_page(
+        self, raw_session_token: str, existing_csrf_cookie: str = ""
+    ) -> str | None:
+        """Reuse valid `existing_csrf_cookie` across tabs, or issue & store a fresh CSRF token."""
+        sess = self.get_valid_web_chat_session(raw_session_token)
+        if not sess:
+            return None
+
+        clean_csrf = (existing_csrf_cookie or "").strip()
+        if clean_csrf and hmac.compare_digest(
+            self._sha256_hex(clean_csrf), sess["csrf_token_hash"]
+        ):
+            return clean_csrf
+
+        fresh_csrf = secrets.token_urlsafe(32)
+        fresh_hash = self._sha256_hex(fresh_csrf)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE web_chat_sessions
+                SET csrf_token_hash = ?
+                WHERE web_session_token_hash = ?
+                """,
+                (fresh_hash, sess["web_session_token_hash"]),
+            )
+            conn.commit()
+        return fresh_csrf
+
+    def verify_web_session_and_csrf(
+        self, raw_session_token: str, presented_csrf_token: str
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Validate both `HttpOnly` session cookie and `X-CSRF-Token` header in constant time."""
+        sess = self.get_valid_web_chat_session(raw_session_token)
+        if sess is None:
+            return None, "unauthenticated"
+
+        clean_csrf = (presented_csrf_token or "").strip()
+        if not clean_csrf or not hmac.compare_digest(
+            self._sha256_hex(clean_csrf),
+            sess["csrf_token_hash"],
+        ):
+            return None, "csrf_invalid"
+        return sess, "ok"
+
+    def invalidate_web_chat_session(self, raw_session_token: str) -> bool:
+        """Mark a web chat session invalidated on reset/logout."""
+        clean_sid = (raw_session_token or "").strip()
+        if not clean_sid:
+            return False
+        sid_hash = self._sha256_hex(clean_sid)
+        try:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    """
+                    UPDATE web_chat_sessions
+                    SET invalidated = 1
+                    WHERE web_session_token_hash = ?
+                    """,
+                    (sid_hash,),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+        except sqlite3.Error:
+            logger.exception("Database error invalidating web_chat_session")
+            return False
+
+    def append_web_chat_message(
+        self,
+        *,
+        adk_session_id: str,
+        sender_role: str,
+        message_text: str,
+        hitl_status: str = "none",
+    ) -> dict[str, Any]:
+        """Persist a chat message or proactive notification for `/web/chat/{history,events}`."""
+        clean_sess = adk_session_id.strip()[:64]
+        clean_role = (
+            sender_role
+            if sender_role in ("user", "agent", "system_notice")
+            else "agent"
+        )
+        clean_text = (message_text or "").strip()[:8000]
+        if not clean_text:
+            clean_text = "(empty message)"
+        clean_hitl = (
+            "pending_confirmation"
+            if hitl_status == "pending_confirmation"
+            else "none"
+        )
+        now_iso = datetime.datetime.now(datetime.UTC).isoformat()
+
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO web_chat_messages (
+                    adk_session_id, sender_role, message_text, hitl_status, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (clean_sess, clean_role, clean_text, clean_hitl, now_iso),
+            )
+            conn.commit()
+            msg_id = int(cur.lastrowid or 0)
+
+        return {
+            "message_id": msg_id,
+            "adk_session_id": clean_sess,
+            "sender_role": clean_role,
+            "message_text": clean_text,
+            "hitl_status": clean_hitl,
+            "created_at": now_iso,
+        }
+
+    def list_web_chat_messages(
+        self,
+        *,
+        adk_session_id: str,
+        after_id: int = 0,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return ordered web chat messages with `message_id > after_id`."""
+        clean_sess = (adk_session_id or "").strip()
+        if not clean_sess:
+            return []
+        safe_after = max(0, int(after_id))
+        safe_limit = max(1, min(int(limit), 200))
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT message_id, sender_role, message_text, hitl_status, created_at
+                    FROM web_chat_messages
+                    WHERE adk_session_id = ? AND message_id > ?
+                    ORDER BY message_id ASC
+                    LIMIT ?
+                    """,
+                    (clean_sess, safe_after, safe_limit),
+                ).fetchall()
+                return [dict(r) for r in rows]
+        except sqlite3.Error:
+            logger.exception("Database error listing web_chat_messages")
+            return []
+
+    def verify_reservation_pnr_and_phone(
+        self,
+        *,
+        adk_session_id: str,
+        reservation_id: str,
+        registered_phone: str,
+    ) -> dict[str, Any]:
+        """Verify returning web guest ownership using exact `RES-...` + `guest_phone` match."""
+        res_id = (reservation_id or "").strip().upper()
+        if not RESERVATION_ID_REGEX.match(res_id):
+            return build_tool_error(
+                error_code="INVALID_RESERVATION_ID",
+                message=f"Invalid reservation_id format '{reservation_id}'.",
+                recovery_instructions=(
+                    "Ask the guest for their exact reservation ID starting with 'RES-' "
+                    "(e.g. 'RES-AUST101') and their registered phone in '+countrycode' format."
+                ),
+            )
+
+        try:
+            norm_phone = normalize_e164_phone(registered_phone)
+        except ValueError as exc:
+            return build_tool_error(
+                error_code="INVALID_PHONE_FORMAT",
+                message=str(exc),
+                recovery_instructions=(
+                    "Ask for the registered phone number in E.164 format (e.g. '+15550101')."
+                ),
+            )
+
+        clean_sess = (adk_session_id or "").strip()
+        try:
+            with self._connect() as conn:
+                web_sess = (
+                    conn.execute(
+                        """
+                        SELECT web_session_token_hash, failed_verify_attempts
+                        FROM web_chat_sessions
+                        WHERE adk_session_id = ? AND invalidated = 0
+                        LIMIT 1
+                        """,
+                        (clean_sess,),
+                    ).fetchone()
+                    if clean_sess
+                    else None
+                )
+                if web_sess and int(web_sess["failed_verify_attempts"]) >= 5:
+                    return build_tool_error(
+                        error_code="VERIFICATION_LOCKED",
+                        message=(
+                            "Too many unsuccessful booking verification attempts in this web session."
+                        ),
+                        recovery_instructions=(
+                            "Do NOT attempt further automated lookup in this session. Offer to "
+                            "open a 'general_escalation' support ticket so a manager can assist."
+                        ),
+                    )
+
+                booking = conn.execute(
+                    """
+                    SELECT r.reservation_id, r.property_id, r.guest_name,
+                           r.guest_phone, r.check_in_date, r.check_out_date,
+                           r.status, p.name AS property_name
+                    FROM reservations r
+                    JOIN properties p ON p.property_id = r.property_id
+                    WHERE r.reservation_id = ? AND r.guest_phone = ?
+                    """,
+                    (res_id, norm_phone),
+                ).fetchone()
+
+                if booking is None:
+                    if web_sess:
+                        conn.execute(
+                            """
+                            UPDATE web_chat_sessions
+                            SET failed_verify_attempts = failed_verify_attempts + 1
+                            WHERE web_session_token_hash = ?
+                            """,
+                            (web_sess["web_session_token_hash"],),
+                        )
+                        conn.commit()
+                    return build_tool_error(
+                        status="not_found",
+                        error_code="BOOKING_VERIFICATION_FAILED",
+                        message=(
+                            "Could not verify a reservation matching both that reservation ID "
+                            "and registered phone number."
+                        ),
+                        recovery_instructions=(
+                            "Ask the guest to double-check both their 'RES-...' booking reference "
+                            "and the exact phone number used when booking, or offer to open a "
+                            "'general_escalation' ticket."
+                        ),
+                    )
+
+                if web_sess and int(web_sess["failed_verify_attempts"]) > 0:
+                    conn.execute(
+                        """
+                        UPDATE web_chat_sessions
+                        SET failed_verify_attempts = 0
+                        WHERE web_session_token_hash = ?
+                        """,
+                        (web_sess["web_session_token_hash"],),
+                    )
+                    conn.commit()
+
+                return {
+                    "status": "verified",
+                    "reservation_id": booking["reservation_id"],
+                    "property_id": booking["property_id"],
+                    "property_name": booking["property_name"],
+                    "guest_name": booking["guest_name"],
+                    "guest_phone": booking["guest_phone"],
+                    "check_in_date": booking["check_in_date"],
+                    "check_out_date": booking["check_out_date"],
+                    "booking_status": booking["status"],
+                }
+        except sqlite3.Error:
+            logger.exception("Database error in verify_reservation_pnr_and_phone")
+            return build_tool_error(
+                error_code="STORE_UNAVAILABLE",
+                message="Unable to verify reservation right now.",
+                recovery_instructions="Retry verify_booking_for_web_session once.",
             )
 
 

@@ -32,6 +32,8 @@ from app.schemas import (
     SupportTicketResponse,
     TicketCategory,
     TicketUrgency,
+    WebBookingVerifyRequest,
+    WebBookingVerifyResponse,
     build_tool_error,
 )
 from app.store import get_rental_store, normalize_e164_phone
@@ -521,6 +523,86 @@ def cancel_reservation(
         verified_caller_phone=verified_phone,
         session_confirmed_ids=session_ids,
     )
+
+
+def verify_booking_for_web_session(
+    reservation_id: str,
+    registered_phone: str,
+    tool_context: ToolContext,
+) -> dict[str, Any]:
+    """Verify an existing guest's reservation on the Web App using both `RES-...` ID and phone.
+
+    Use this tool ONLY when a returning guest is chatting on the Web App (where no WhatsApp
+    caller phone is automatically bound) and wants to access Wi-Fi/door PINs, check in,
+    reschedule, cancel, or request a credit for an existing reservation. Both the exact
+    `reservation_id` ('RES-...') and matching `registered_phone` ('+1555...') are required.
+
+    Args:
+        reservation_id: Exact booking reference (e.g. 'RES-AUST101').
+        registered_phone: Phone number registered on the booking in E.164 format (e.g. '+15550101').
+
+    Returns:
+        Verified booking summary once matched, unlocking full stay self-service in this web session.
+    """
+    if tool_context.state.get("channel") == "whatsapp":
+        return build_tool_error(
+            error_code="WHATSAPP_IDENTITY_IMMUTABLE",
+            message=(
+                "WhatsApp sessions are permanently bound to your WhatsApp phone number "
+                "and cannot switch to a different phone's reservation."
+            ),
+            recovery_instructions=(
+                "Do NOT disclose another phone's reservation on WhatsApp; offer to open "
+                "a 'general_escalation' ticket via create_support_or_maintenance_ticket."
+            ),
+        )
+
+    try:
+        req = WebBookingVerifyRequest(
+            reservation_id=reservation_id.strip().upper(),
+            registered_phone=registered_phone,
+        )
+    except ValidationError as exc:
+        return build_tool_error(
+            error_code="INVALID_VERIFICATION_INPUT",
+            message=f"Invalid verification input: {exc.errors()[0]['msg']}",
+            recovery_instructions=(
+                "Ask the guest for both their exact 'RES-...' reservation ID and "
+                "their registered phone number in '+countrycode' format."
+            ),
+        )
+
+    session_obj = getattr(tool_context, "session", None)
+    adk_session_id = str(getattr(session_obj, "id", "") or "").strip()
+
+    outcome = get_rental_store().verify_reservation_pnr_and_phone(
+        adk_session_id=adk_session_id,
+        reservation_id=req.reservation_id,
+        registered_phone=req.registered_phone,
+    )
+    if outcome.get("status") != "verified":
+        return outcome
+
+    existing_ids = list(
+        tool_context.state.get("confirmed_session_reservation_ids") or []
+    )
+    if outcome["reservation_id"] not in existing_ids:
+        existing_ids.append(outcome["reservation_id"])
+    tool_context.state["confirmed_session_reservation_ids"] = existing_ids
+    tool_context.state["verified_caller_phone"] = outcome["guest_phone"]
+    if outcome["booking_status"] in ("confirmed", "checked_in"):
+        tool_context.state["has_verified_active_stay"] = True
+
+    return WebBookingVerifyResponse(
+        status="verified",
+        reservation_id=outcome["reservation_id"],
+        property_id=outcome["property_id"],
+        property_name=outcome["property_name"],
+        guest_name=outcome["guest_name"],
+        check_in_date=outcome["check_in_date"],
+        check_out_date=outcome["check_out_date"],
+        booking_status=outcome["booking_status"],
+    ).model_dump()
 
 
 def lookup_booking_or_availability(
